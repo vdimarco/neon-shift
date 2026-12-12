@@ -11,9 +11,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "three": "^0.187.0"
+    "@anthropic-ai/sdk": "^1.20.0",
+    "three": "^0.187.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/three": "^0.187.0",
     "playwright": "^1.66.0",
     "typescript": "^7.0.2",

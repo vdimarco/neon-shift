@@ -48,6 +48,8 @@ night 5), and it remembers where you slipped away on earlier nights.
 | `src/sim` | Car handling, the game rules, police AI and the dispatchers |
 | `src/render` | three.js scene: buildings, lights, snow, cars, camera |
 | `src/ui` | HUD, minimap and menus |
+| `server` | The AI dispatcher: request checks, prompt, model call and spending cap |
+| `api` | Serverless entry that serves the AI dispatcher at `/api/dispatch` |
 | `test` | Unit tests and a bot that plays full nights |
 
 The game rules in `src/sim` never touch the renderer, so the tests run them
@@ -61,8 +63,45 @@ The scripted dispatcher there picks moves by fixed rules and needs no server.
 
 `src/sim/remoteDispatcher.ts` asks a server for the next move when
 `VITE_DISPATCH_URL` is set. Every reply is checked before the game uses it, and
-any error or slow answer falls back to the scripted dispatcher, so the game
-always plays for free.
+any error falls back to the scripted dispatcher, so the game always plays for
+free. If the server takes more than 1.5 seconds, a scripted move covers that
+turn, and the server's answer still counts if it lands within 6 seconds.
+
+### The AI dispatcher server
+
+`server/dispatchCore.ts` is the server side. For each turn it:
+
+1. Checks the request shape and size, and refuses anything odd.
+2. Answers `hold` without a model call when the budget covers no move.
+3. Applies the spending cap: a daily call limit for all players and a minimum
+   gap between calls from one address.
+4. Sends Claude the situation in plain words, with street names and node
+   numbers, and only the moves this night unlocks and the budget covers.
+5. Reads the answer as structured JSON and runs the game's own move check on
+   it before it goes back to the game.
+
+Settings (environment variables):
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | none | Key for the Claude API. Keep it on the server only. |
+| `DISPATCH_MODEL` | `claude-opus-5-5` | Model for the dispatcher |
+| `DISPATCH_DAILY_CALLS` | `2000` | Model calls allowed per day, all players together |
+| `DISPATCH_MIN_GAP_MS` | `2000` | Least time between calls from one address |
+| `DISPATCH_ALLOW_ORIGIN` | `*` | Origin allowed to call the server; set it to the game's address |
+
+The cap lives in memory and resets when the server restarts, so also set a
+monthly spend limit on the API account.
+
+Run the whole loop on one machine:
+
+```
+ANTHROPIC_API_KEY=... DISPATCH_DEV=1 VITE_DISPATCH_URL=/api/dispatch npm run dev
+```
+
+Deploy: `api/dispatch.ts` exports `POST` and `OPTIONS` web handlers, so a host
+that runs files in `api/` as functions (Vercel, for example) serves it as is.
+Build the game with `VITE_DISPATCH_URL` set to that address.
 
 ## How AI was used
 
@@ -72,6 +111,7 @@ This list grows as the build goes on.
 | Tool | What it did |
 | --- | --- |
 | Claude (Anthropic) | Wrote the design doc, the code and the tests with the developer |
+| Claude API (`claude-opus-5-5`) | Runs the police dispatcher during play: picks each police move and writes the radio line |
 | Browser speech synthesis | Reads the police radio lines out loud (built into the browser) |
 
 ## Reused work

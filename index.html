@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Night Shift</title>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+
+    <div id="hud-top-left" class="panel">
+      <div id="night" class="small">Night 1 of 10</div>
+      <div class="row"><span class="label">Bank</span> <span id="bank">$0</span></div>
+      <div class="row"><span class="label">Take</span> <span id="take">–</span></div>
+      <div class="row"><span class="label">Speed</span> <span id="speed">0 km/h</span></div>
+      <div class="row"><span class="label">Car</span> <span class="bar"><span id="damage"></span></span></div>
+    </div>
+
+    <div id="hud-top-right" class="panel">
+      <div id="heat"></div>
+      <div id="status"></div>
+      <div id="swap" class="small">E in an alley: swap cars (once a night)</div>
+    </div>
+
+    <div id="radio" class="panel">
+      <div class="small radio-head">POLICE RADIO</div>
+      <div id="radio-log"></div>
+    </div>
+
+    <canvas id="minimap" width="220" height="220"></canvas>
+    <div id="toast"></div>
+    <div id="help" class="small">WASD or arrows: drive · Space: handbrake · E: swap cars · M: sound</div>
+
+    <div id="briefing" class="overlay">
+      <div class="card">
+        <h1>NIGHT SHIFT</h1>
+        <div class="sub"><span id="brief-night"></span> · <span id="brief-bank"></span></div>
+        <p>Pick a job. Do it, trip the alarm, lose the police and reach a safehouse. The dispatcher learns how you run.</p>
+        <div id="jobs"></div>
+        <div class="small">Press 1, 2 or 3, or click a job.</div>
+      </div>
+    </div>
+
+    <div id="end" class="overlay">
+      <div class="card">
+        <h1 id="end-title"></h1>
+        <p id="end-body"></p>
+        <button id="end-next" class="primary">Next night (Enter)</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

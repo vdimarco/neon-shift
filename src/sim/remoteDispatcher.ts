@@ -1,0 +1,74 @@
+import { City } from "../city/city";
+import { DispatchDecision, DispatchMove, DispatchView, Dispatcher } from "./dispatcher";
+
+const KINDS = new Set(["send", "roadblock", "heli", "search", "hold"]);
+
+/** Check a move that came back from the server before the game uses it. */
+export function parseDecision(raw: unknown, city: City): DispatchDecision | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as { move?: Record<string, unknown>; line?: unknown };
+  const m = r.move;
+  if (!m || typeof m.kind !== "string" || !KINDS.has(m.kind)) return null;
+  const line = typeof r.line === "string" ? r.line.slice(0, 160) : "";
+  const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+  let move: DispatchMove | null = null;
+  switch (m.kind) {
+    case "hold":
+    case "heli":
+      move = { kind: m.kind };
+      break;
+    case "send": {
+      const to = m.to as Record<string, unknown> | undefined;
+      const x = num(to?.x);
+      const z = num(to?.z);
+      if (x === null || z === null) return null;
+      move = { kind: "send", unitId: num(m.unitId), to: { x, z } };
+      break;
+    }
+    case "roadblock": {
+      const node = m.node as Record<string, unknown> | undefined;
+      const i = num(node?.i);
+      const j = num(node?.j);
+      if (i === null || j === null || i < 0 || j < 0 || i > city.n || j > city.n) return null;
+      move = { kind: "roadblock", node: { i: Math.round(i), j: Math.round(j) } };
+      break;
+    }
+    case "search": {
+      const c = m.center as Record<string, unknown> | undefined;
+      const x = num(c?.x);
+      const z = num(c?.z);
+      const radius = num(m.radius) ?? 70;
+      if (x === null || z === null) return null;
+      move = { kind: "search", center: { x, z }, radius: Math.min(200, Math.max(30, radius)) };
+      break;
+    }
+  }
+  return move ? { move, line } : null;
+}
+
+/**
+ * Asks the game's server for the next police move. The server holds the
+ * model key and a spending cap. Any failure falls back to the scripted
+ * dispatcher, so players never pay and never wait.
+ */
+export class RemoteDispatcher implements Dispatcher {
+  readonly name = "ai";
+  constructor(private url: string) {}
+
+  async decide(view: DispatchView, city: City): Promise<DispatchDecision> {
+    const res = await fetch(this.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        view,
+        grid: { n: city.n, step: city.blockSize + city.roadWidth, offset: city.roadWidth / 2 },
+        streetsNS: city.streetsNS,
+        streetsEW: city.streetsEW,
+      }),
+    });
+    if (!res.ok) throw new Error(`dispatch ${res.status}`);
+    const parsed = parseDecision(await res.json(), city);
+    if (!parsed) throw new Error("bad dispatch reply");
+    return parsed;
+  }
+}

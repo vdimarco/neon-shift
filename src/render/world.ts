@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Building, City, District, roadCenter } from "../city/city";
 import { Rect } from "../core/math";
-import { SHOP_NAMES, asphalt, facade, painter, radial, signAtlas, snowGround, storefronts, streakTexture, useArt } from "./textures";
+import { SHOP_NAMES, asphalt, facade, painter, radial, roofTexture, signAtlas, snowGround, storefronts, streakTexture, useArt } from "./textures";
 
 /**
  * Shared uniforms for the see-through cut. Walls between the camera and the
@@ -111,9 +111,10 @@ const SIDE = 3; // sidewalk width, matches the city generator
 
 /** Drawn height of a building. Towers are squashed so streets stay visible from above. */
 export function visualHeight(b: Building): number {
-  if (b.district === "downtown") return 16 + (b.height - 28) * 0.5;
-  if (b.district === "residential") return 7 + (b.height - 7) * 0.45;
-  return b.height;
+  // Kept low so the tilted camera sees the streets, not a wall of roofs.
+  if (b.district === "downtown") return 9 + (b.height - 28) * 0.26;
+  if (b.district === "residential") return 6 + (b.height - 7) * 0.3;
+  return b.height * 0.75;
 }
 
 export function buildWorld(city: City): WorldInfo {
@@ -293,7 +294,32 @@ export function buildWorld(city: City): WorldInfo {
     return out.map((f) => ({ ...f, block: blk }));
   };
 
+  // Long lots are drawn as a row of separate buildings of different heights, so
+  // the city reads as many buildings, not a few big slabs. Collision still uses
+  // the real lots, which these parts fill exactly.
+  const parts: Building[] = [];
+  const splitRnd = painter(city.seed * 31 + 7);
   for (const real of city.buildings) {
+    const w = real.rect.maxX - real.rect.minX;
+    const d = real.rect.maxZ - real.rect.minZ;
+    const long = Math.max(w, d);
+    if (real.district === "ravine" || real.district === "port" || long < 20) {
+      parts.push(real);
+      continue;
+    }
+    const n = Math.max(2, Math.round(long / (real.district === "downtown" ? 16 : 11)));
+    const alongX = w >= d;
+    for (let i = 0; i < n; i++) {
+      const a = i / n;
+      const b2 = (i + 1) / n;
+      const rect = alongX
+        ? { minX: real.rect.minX + w * a, maxX: real.rect.minX + w * b2, minZ: real.rect.minZ, maxZ: real.rect.maxZ }
+        : { minX: real.rect.minX, maxX: real.rect.maxX, minZ: real.rect.minZ + d * a, maxZ: real.rect.minZ + d * b2 };
+      const k = real.district === "downtown" ? 0.65 + splitRnd() * 0.6 : 0.75 + splitRnd() * 0.5;
+      parts.push({ ...real, rect, height: Math.max(real.district === "downtown" ? 20 : 7, real.height * k) });
+    }
+  }
+  for (const real of parts) {
     // Draw buildings lower than the rules say, so the tilted camera sees the streets.
     const b: Building = { ...real, height: visualHeight(real) };
     const w = b.rect.maxX - b.rect.minX;
@@ -313,32 +339,43 @@ export function buildWorld(city: City): WorldInfo {
     const vOff = Math.floor(rnd() * 4) / 4;
     tint.setHSL(0, 0, 0.82 + rnd() * 0.36);
     // Main body above the shop band, plus a set-back crown on some towers.
+    // Upper floors step back from the street over a ground floor that fills the lot,
+    // so more of the street shows and each building reads as a shape, not a slab.
+    const inset = shopBand && w > 9 && d > 9 ? 1.6 : 0;
+    const bw0 = w - inset * 2;
+    const bd0 = d - inset * 2;
     const bodyH = b.height - shopBand;
-    const g = wallBox(w, bodyH, d, style.tile, uOff, vOff);
+    const g = wallBox(bw0, bodyH, bd0, style.tile, uOff, vOff);
     g.translate(cx, shopBand + bodyH / 2, cz);
     wallGeos[b.district].push(colorize(g, tint.clone()));
+    if (inset) {
+      // The ground floor's flat top, a narrow terrace with a light edge.
+      const terrace = new THREE.BoxGeometry(w, 0.3, d);
+      terrace.translate(cx, shopBand + 0.15, cz);
+      roofGeos.push(colorize(terrace, new THREE.Color(0.26, 0.28, 0.33)));
+    }
     let roofY = b.height;
-    let roofW = w;
-    let roofD = d;
+    let roofW = bw0;
+    let roofD = bd0;
     if (b.district === "downtown" && rnd() < 0.55) {
-      const cw = w * (0.55 + rnd() * 0.2);
-      const cd = d * (0.55 + rnd() * 0.2);
+      const cw = bw0 * (0.55 + rnd() * 0.2);
+      const cd = bd0 * (0.55 + rnd() * 0.2);
       const ch = 4 + rnd() * 8;
       const crown = wallBox(cw, ch, cd, style.tile, rnd(), vOff);
       crown.translate(cx, b.height + ch / 2, cz);
       wallGeos.downtown.push(colorize(crown, tint.clone()));
-      const ledge = new THREE.BoxGeometry(w + 0.4, 0.5, d + 0.4);
-      ledge.translate(cx, b.height + 0.25, cz);
-      roofGeos.push(colorize(ledge, new THREE.Color(0.55, 0.58, 0.64)));
+      const ledge = new THREE.BoxGeometry(bw0 + 0.3, 0.4, bd0 + 0.3);
+      ledge.translate(cx, b.height + 0.2, cz);
+      roofGeos.push(colorize(ledge, new THREE.Color(0.34, 0.36, 0.42)));
       roofY = b.height + ch;
       roofW = cw;
       roofD = cd;
     }
     if (b.district === "residential") {
       for (let y = shopBand + 3; y < b.height - 1; y += 3) {
-        const ledge = new THREE.BoxGeometry(w + 0.3, 0.2, d + 0.3);
+        const ledge = new THREE.BoxGeometry(bw0 + 0.2, 0.18, bd0 + 0.2);
         ledge.translate(cx, y, cz);
-        roofGeos.push(colorize(ledge, new THREE.Color(0.62, 0.6, 0.56)));
+        roofGeos.push(colorize(ledge, new THREE.Color(0.42, 0.4, 0.38)));
       }
     }
     if (shopBand) {
@@ -351,26 +388,27 @@ export function buildWorld(city: City): WorldInfo {
     // Snowy roof with a parapet.
     const roof = new THREE.BoxGeometry(roofW + 0.3, 0.5, roofD + 0.3);
     roof.translate(cx, roofY + 0.25, cz);
-    roofGeos.push(colorize(roof, roofTint.setHSL(0.6, 0.08, 0.5 + rnd() * 0.18).clone()));
+    roofGeos.push(colorize(roof, roofTint.setHSL(0.6, 0.06, 0.55 + rnd() * 0.25).clone()));
     // A dark parapet ring so roofs read as roofs, not paper.
     for (const [pw, pd, px, pz] of [
-      [roofW + 0.5, 0.5, 0, -roofD / 2],
-      [roofW + 0.5, 0.5, 0, roofD / 2],
-      [0.5, roofD + 0.5, -roofW / 2, 0],
-      [0.5, roofD + 0.5, roofW / 2, 0],
+      [roofW + 0.35, 0.35, 0, -roofD / 2],
+      [roofW + 0.35, 0.35, 0, roofD / 2],
+      [0.35, roofD + 0.35, -roofW / 2, 0],
+      [0.35, roofD + 0.35, roofW / 2, 0],
     ]) {
-      const pg = new THREE.BoxGeometry(pw, 1.1, pd);
-      pg.translate(cx + px, roofY + 0.55, cz + pz);
-      roofGeos.push(colorize(pg, new THREE.Color(0.2, 0.21, 0.24)));
+      // Snow on the parapet catches the light and outlines the roof.
+      const pg = new THREE.BoxGeometry(pw, 0.8, pd);
+      pg.translate(cx + px, roofY + 0.4, cz + pz);
+      roofGeos.push(colorize(pg, new THREE.Color(0.55, 0.6, 0.7)));
     }
 
     // Roof clutter.
-    const units = 1 + Math.floor(rnd() * 5);
+    const units = Math.floor(rnd() * 3);
     for (let k = 0; k < units; k++) {
       m.compose(
         pv.set(cx + (rnd() - 0.5) * roofW * 0.6, roofY + 0.9, cz + (rnd() - 0.5) * roofD * 0.6),
         q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() < 0.5 ? 0 : Math.PI / 2),
-        sc.set(2 + rnd() * 2, 1.2 + rnd(), 1.6 + rnd()),
+        sc.set(1.4 + rnd() * 1.2, 0.8 + rnd() * 0.5, 1.2 + rnd() * 0.6),
       );
       acUnits.push(m.clone());
     }
@@ -382,9 +420,9 @@ export function buildWorld(city: City): WorldInfo {
       const n = 1 + Math.floor(rnd() * 2);
       for (let k = 0; k < n; k++) {
         const p = new THREE.Vector3(cx + (rnd() - 0.5) * w * 0.6, roofY + 1.6, cz + (rnd() - 0.5) * d * 0.6);
-        m.compose(p, q.identity(), sc.set(1, 2.6, 1));
+        m.compose(p.setY(roofY + 1.1), q.identity(), sc.set(0.8, 1.8, 0.8));
         acUnits.push(m.clone());
-        if (rnd() < 0.7) chimneys.push(p.clone().setY(roofY + 3));
+        if (rnd() < 0.7) chimneys.push(p.clone().setY(roofY + 2.2));
       }
     }
     if (real.height > 50) {
@@ -397,7 +435,7 @@ export function buildWorld(city: City): WorldInfo {
     if (roofW > 14 && roofD > 10) {
       const hut = new THREE.BoxGeometry(3.2, 2.6, 3.2);
       hut.translate(cx - roofW * 0.3, roofY + 1.3, cz + roofD * 0.25);
-      roofGeos.push(colorize(hut, new THREE.Color(0.42, 0.44, 0.5)));
+      roofGeos.push(colorize(hut, new THREE.Color(0.24, 0.25, 0.29)));
       for (let k = 0; k < 2 + Math.floor(rnd() * 3); k++) {
         const sk = new THREE.PlaneGeometry(1.8, 1.2).rotateX(-Math.PI / 2);
         sk.translate(cx + (rnd() - 0.2) * roofW * 0.5, roofY + 0.53, cz + (rnd() - 0.5) * roofD * 0.5);
@@ -475,9 +513,8 @@ export function buildWorld(city: City): WorldInfo {
     );
     group.add(new THREE.Mesh(mergeGeometries(wallGeos[k]), mat));
   }
-  const roofSnow = snowGround(city.seed + 31, 512);
-  useArt(roofSnow, "roof.jpg");
-  roofSnow.repeat.set(1 / 8, 1 / 8);
+  const roofSnow = roofTexture(city.seed + 31);
+  roofSnow.repeat.set(1 / 12, 1 / 12);
   const roofAll = mergeGeometries(roofGeos);
   // World-space UVs from x and z so the snow texture keeps its scale.
   {
@@ -485,7 +522,7 @@ export function buildWorld(city: City): WorldInfo {
     const uv = roofAll.getAttribute("uv") as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i), pos.getZ(i));
   }
-  group.add(new THREE.Mesh(roofAll, withCutaway(new THREE.MeshStandardMaterial({ map: roofSnow, vertexColors: true, roughness: 1 }))));
+  group.add(new THREE.Mesh(roofAll, withCutaway(new THREE.MeshStandardMaterial({ map: roofSnow, vertexColors: true, roughness: 0.85 }))));
   if (rockGeos.length) group.add(new THREE.Mesh(mergeGeometries(rockGeos), new THREE.MeshStandardMaterial({ color: 0x6a6e76, flatShading: true, roughness: 1 })));
 
   const shopTex = storefronts(city.seed + 21);
@@ -533,7 +570,7 @@ export function buildWorld(city: City): WorldInfo {
     const skyMat = withCutaway(new THREE.MeshBasicMaterial({ color: 0x6a5638 }));
     group.add(new THREE.Mesh(mergeGeometries(skylights), skyMat));
   }
-  const acMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), withCutaway(new THREE.MeshStandardMaterial({ color: 0x8b919c, roughness: 0.7 })), acUnits.length);
+  const acMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), withCutaway(new THREE.MeshStandardMaterial({ color: 0x555b66, roughness: 0.45, metalness: 0.6 })), acUnits.length);
   acUnits.forEach((mm, i) => acMesh.setMatrixAt(i, mm));
   group.add(acMesh);
   if (tanks.length) {

@@ -429,3 +429,38 @@ export function useArt(target: THREE.CanvasTexture, file: string, glow?: THREE.C
   };
   img.src = `${import.meta.env.BASE_URL}art/${file}`;
 }
+
+/** A dark flat roof: membrane sheets with seams, gravel and a little drifted snow. */
+export function roofTexture(seed: number): THREE.CanvasTexture {
+  const rnd = painter(seed);
+  const S = 256;
+  const { c, g } = canvas(S, S);
+  g.fillStyle = "#3a3f49";
+  g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 3000; i++) {
+    const v = 50 + Math.floor(rnd() * 30);
+    g.fillStyle = `rgba(${v},${v + 3},${v + 10},0.6)`;
+    g.fillRect(rnd() * S, rnd() * S, 1.5, 1.5);
+  }
+  // Membrane seams.
+  g.strokeStyle = "rgba(20,22,28,0.7)";
+  g.lineWidth = 2;
+  for (let x = 0; x <= S; x += 64) {
+    g.beginPath();
+    g.moveTo(x, 0);
+    g.lineTo(x, S);
+    g.stroke();
+  }
+  // Snow drifts in soft patches.
+  for (let i = 0; i < 7; i++) {
+    const x = rnd() * S;
+    const y = rnd() * S;
+    const r = 18 + rnd() * 40;
+    const grad = g.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, "rgba(200,212,232,0.35)");
+    grad.addColorStop(1, "rgba(200,212,232,0)");
+    g.fillStyle = grad;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  return tex(c);
+}

@@ -126,7 +126,7 @@ This list grows as the build goes on.
 | --- | --- |
 | Claude (Anthropic) | Wrote the design doc, the code and the tests with the developer |
 | Claude API (`claude-opus-5-5`) | Runs the police dispatcher during play: picks each police move and writes the radio line |
-| Higgsfield image generation (`gpt_image_2_6`) | Made the building, shop front, roof and road textures and the four car pictures in `public/art` |
+| Higgsfield image generation (`gpt_image_2_6`) | Made the building, shop front and road textures and the four car pictures in `public/art` |
 | Browser speech synthesis | Reads the police radio lines out loud (built into the browser) |
 
 ## Reused work

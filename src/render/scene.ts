@@ -457,7 +457,7 @@ export class Renderer {
     const target = new THREE.Vector3(p.pos.x + p.vel.x * look, 0, p.pos.z + p.vel.z * look);
     // Phones held upright see less road across, so pull the camera up.
     const narrow = this.camera.aspect < 1 ? Math.min(1.7, Math.pow(1 / this.camera.aspect, 0.65)) : 1;
-    const height = (30 + speed * 0.45) * narrow;
+    const height = (26 + speed * 0.42) * narrow;
     const desired = new THREE.Vector3(target.x, height, target.z + height * 0.95);
     const k = 1 - Math.exp(-dt * 3.5);
     if (this.camPos.lengthSq() === 0) {

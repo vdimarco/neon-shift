@@ -129,7 +129,7 @@ export function buildWorld(city: City): WorldInfo {
   asp.rough.repeat.copy(asp.map.repeat);
   const road = new THREE.Mesh(
     new THREE.PlaneGeometry(S, S),
-    new THREE.MeshStandardMaterial({ map: asp.map, roughnessMap: asp.rough, roughness: 0.75, metalness: 0.15, color: 0xaab0bf }),
+    new THREE.MeshStandardMaterial({ map: asp.map, roughnessMap: asp.rough, roughness: 0.32, metalness: 0.35, color: 0xaab0bf, envMapIntensity: 1.6 }),
   );
   road.rotation.x = -Math.PI / 2;
   road.position.set(S / 2, 0, S / 2);
@@ -182,13 +182,13 @@ export function buildWorld(city: City): WorldInfo {
     }
     walks.push({ rect: { minX: b.rect.minX + 1.4, maxX: b.rect.maxX - 1.4, minZ: b.rect.minZ + 1.4, maxZ: b.rect.maxZ - 1.4 }, district: b.district, shops: 0 });
   }
-  group.add(new THREE.Mesh(mergeGeometries(plates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 0.95, color: 0x97a2b4 })));
-  group.add(new THREE.Mesh(mergeGeometries(parkPlates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 1, color: 0xb4c0d0 })));
+  group.add(new THREE.Mesh(mergeGeometries(plates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 0.7, color: 0x5d636d })));
+  group.add(new THREE.Mesh(mergeGeometries(parkPlates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 1, color: 0x8a94a2 })));
   if (alleys.length) group.add(new THREE.Mesh(mergeGeometries(alleys), new THREE.MeshStandardMaterial({ color: 0x26282e, roughness: 0.8 })));
 
   // Snowbanks ploughed against the curbs, with gaps at corners and alleys.
   const bankGeo = new THREE.SphereGeometry(1, 12, 6);
-  bankGeo.scale(1, 0.35, 1);
+  bankGeo.scale(1, 0.22, 1);
   const banks: THREE.Matrix4[] = [];
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -214,7 +214,7 @@ export function buildWorld(city: City): WorldInfo {
       }
     }
   }
-  const bankMesh = new THREE.InstancedMesh(bankGeo, new THREE.MeshStandardMaterial({ color: 0xc8d2e0, roughness: 1 }), banks.length);
+  const bankMesh = new THREE.InstancedMesh(bankGeo, new THREE.MeshStandardMaterial({ color: 0x8f949b, roughness: 0.9, flatShading: true }), banks.length);
   banks.forEach((mm, i) => bankMesh.setMatrixAt(i, mm));
   group.add(bankMesh);
 
@@ -617,11 +617,11 @@ export function buildWorld(city: City): WorldInfo {
     }
   }
   const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshStandardMaterial({ color: 0x4a505b, roughness: 0.6, metalness: 0.4 }), lights.length);
-  const lampMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xffb060 });
   lampMat.toneMapped = false;
   const lamps = new THREE.InstancedMesh(lampGeo, lampMat, lights.length);
   const poolMat = new THREE.MeshBasicMaterial({
-    map: radial("rgba(255,200,145,0.38)", "rgba(255,190,130,0)"),
+    map: radial("rgba(255,150,60,0.42)", "rgba(255,130,40,0)"),
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
@@ -629,7 +629,7 @@ export function buildWorld(city: City): WorldInfo {
   const pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2), poolMat, lights.length);
   // Soft cones of light under each lamp, where the falling snow catches the glow.
   const coneMat = new THREE.MeshBasicMaterial({
-    color: 0xffc890,
+    color: 0xff9a40,
     transparent: true,
     opacity: 0.05,
     blending: THREE.AdditiveBlending,

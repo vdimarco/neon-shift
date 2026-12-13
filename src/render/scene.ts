@@ -15,7 +15,7 @@ const TRAFFIC_LOOK: Record<string, CarLook> = { sedan: "sedan", taxi: "taxi", va
 
 /** Final touch in screen space: a vignette, a cool-shadow and warm-light grade, and a little film grain. */
 const GradeShader = {
-  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGrain: { value: 0.035 } },
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGrain: { value: 0.055 } },
   vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `
     uniform sampler2D tDiffuse; uniform float uTime; uniform float uGrain; varying vec2 vUv;
@@ -23,9 +23,12 @@ const GradeShader = {
     void main() {
       vec3 c = texture2D(tDiffuse, vUv).rgb;
       float l = dot(c, vec3(0.299, 0.587, 0.114));
-      c = mix(c * vec3(0.92, 0.98, 1.1), c * vec3(1.06, 1.0, 0.9), smoothstep(0.15, 0.7, l));
+      // Gritty grade: pull the colour down, cold shadows, sodium-warm highlights, crushed blacks.
+      c = mix(vec3(l), c, 0.72);
+      c = mix(c * vec3(0.86, 0.96, 1.08), c * vec3(1.1, 0.98, 0.84), smoothstep(0.12, 0.65, l));
+      c = max(c - 0.015, 0.0) * 1.04;
       vec2 d = vUv - 0.5;
-      c *= 1.0 - dot(d, d) * 0.9;
+      c *= 1.0 - dot(d, d) * 1.25;
       c += (hash(vUv * 1000.0) - 0.5) * uGrain;
       gl_FragColor = vec4(c, 1.0);
     }`,
@@ -42,8 +45,8 @@ function nightEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
     env.add(m);
   };
   add(0x2a3a66, 0, 40, 0, 120, 120); // sky glow overhead
-  add(0xffb46e, 30, 8, 10, 14, 4); // street lights
-  add(0xffb46e, -30, 8, -14, 14, 4);
+  add(0xff9a40, 30, 8, 10, 14, 4); // street lights
+  add(0xff9a40, -30, 8, -14, 14, 4);
   add(0xff3d6e, -24, 6, 26, 10, 3); // neon
   add(0x3d9bff, 26, 6, -26, 10, 3);
   add(0xfff1d6, 0, 10, -36, 30, 6);
@@ -95,16 +98,16 @@ export class Renderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene.background = new THREE.Color(0x0b1222);
-    this.scene.fog = new THREE.FogExp2(0x101a2e, 0.0048);
+    this.scene.fog = new THREE.FogExp2(0x12151c, 0.0065);
     this.camera = new THREE.PerspectiveCamera(46, 1, 1, 1500);
 
     // Cold moonlight from above, a warm bounce from the street lights below.
-    this.scene.add(new THREE.HemisphereLight(0x7f96d0, 0x3a2c20, 1.05));
+    this.scene.add(new THREE.HemisphereLight(0x6c7a96, 0x3a2a1c, 0.8));
     const moon = new THREE.DirectionalLight(0xbfd0ff, 0.8);
     moon.position.set(-200, 400, -150);
     this.scene.add(moon);
     // A soft fill from the camera's side so the walls that face the player are not black.
-    const fill = new THREE.DirectionalLight(0x8fa6e0, 0.55);
+    const fill = new THREE.DirectionalLight(0x9aa6c0, 0.4);
     fill.position.set(60, 120, 400);
     this.scene.add(fill);
 

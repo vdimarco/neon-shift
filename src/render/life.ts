@@ -72,7 +72,7 @@ class Plumes {
     this.per = per;
     this.life = life;
     const n = Math.max(1, sources.length * per);
-    this.p = new Particles(n, color);
+    this.p = new Particles(n, color, 48);
     this.age = new Float32Array(n);
     for (let i = 0; i < n; i++) this.age[i] = (i % per) * (life / per);
   }
@@ -219,8 +219,8 @@ export class Life {
       this.group.add(im);
     }
 
-    this.steam = new Plumes(world.vents, 0xe8eef8, 1.6, 7, 4.5, 8);
-    this.smoke = new Plumes(world.chimneys, 0x9aa3b4, 1.3, 6, 6, 5);
+    this.steam = new Plumes(world.vents, 0xc8ced8, 1.6, 3.5, 4.5, 8);
+    this.smoke = new Plumes(world.chimneys, 0x6f7682, 1.3, 3, 6, 5);
     this.snow = new Snow(Math.round(4500 * density), 220, 110);
     this.group.add(this.steam.p.points, this.smoke.p.points, this.snow.p.points);
   }

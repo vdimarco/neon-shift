@@ -19,6 +19,7 @@ import {
   MOVE_COST,
   ScriptedDispatcher,
   maxUnits,
+  tacticsForNight,
 } from "./dispatcher";
 import { Driver } from "./driver";
 
@@ -380,11 +381,27 @@ export class Game {
     }
     if (result instanceof Promise) {
       this.pending = true;
-      const timeout = new Promise<null>((r) => setTimeout(() => r(null), 1500));
-      Promise.race([result, timeout])
-        .then((d) => this.applyDecision(d ?? this.fallback.decide(this.view(), this.city), this.dispatcher.name))
-        .catch(() => this.applyDecision(this.fallback.decide(this.view(), this.city), this.fallback.name))
-        .finally(() => (this.pending = false));
+      const name = this.dispatcher.name;
+      const within = this.dispatcher.answerWithinMs ?? 1500;
+      const late = Math.max(within, this.dispatcher.lateAnswerMs ?? within);
+      // If the answer is slow, a scripted move covers this turn. A late answer still counts.
+      let covered = false;
+      const coverScripted = () => {
+        if (covered) return;
+        covered = true;
+        this.applyDecision(this.fallback.decide(this.view(), this.city), this.fallback.name);
+      };
+      const cover = setTimeout(coverScripted, within);
+      let giveUpTimer: ReturnType<typeof setTimeout> | undefined;
+      const giveUp = new Promise<null>((r) => (giveUpTimer = setTimeout(() => r(null), late)));
+      Promise.race([result, giveUp])
+        .then((d) => (d ? this.applyDecision(d, name) : coverScripted()))
+        .catch(coverScripted)
+        .finally(() => {
+          clearTimeout(cover);
+          clearTimeout(giveUpTimer);
+          this.pending = false;
+        });
     } else {
       this.applyDecision(result, this.dispatcher.name);
     }
@@ -393,6 +410,7 @@ export class Game {
   applyDecision(d: DispatchDecision, source: string) {
     if (this.phase !== "escape" || this.heat <= 0) return;
     const m = d.move;
+    if (!tacticsForNight(this.night).has(m.kind)) return;
     const cost = MOVE_COST[m.kind];
     if (cost > this.budget) return;
     if (!this.applyMove(m)) return;

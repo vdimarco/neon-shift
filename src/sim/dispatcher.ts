@@ -36,6 +36,10 @@ export interface DispatchDecision {
 
 export interface Dispatcher {
   readonly name: string;
+  /** For a slow dispatcher: after this many ms the game covers the turn with a scripted move. */
+  readonly answerWithinMs?: number;
+  /** For a slow dispatcher: an answer that lands later than this is dropped. */
+  readonly lateAnswerMs?: number;
   decide(view: DispatchView, city: City): DispatchDecision | Promise<DispatchDecision>;
 }
 

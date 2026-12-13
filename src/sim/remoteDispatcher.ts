@@ -1,10 +1,10 @@
-import { City } from "../city/city";
+import type { City } from "../city/city";
 import { DispatchDecision, DispatchMove, DispatchView, Dispatcher } from "./dispatcher";
 
 const KINDS = new Set(["send", "roadblock", "heli", "search", "hold"]);
 
 /** Check a move that came back from the server before the game uses it. */
-export function parseDecision(raw: unknown, city: City): DispatchDecision | null {
+export function parseDecision(raw: unknown, grid: { n: number }): DispatchDecision | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as { move?: Record<string, unknown>; line?: unknown };
   const m = r.move;
@@ -29,7 +29,7 @@ export function parseDecision(raw: unknown, city: City): DispatchDecision | null
       const node = m.node as Record<string, unknown> | undefined;
       const i = num(node?.i);
       const j = num(node?.j);
-      if (i === null || j === null || i < 0 || j < 0 || i > city.n || j > city.n) return null;
+      if (i === null || j === null || i < 0 || j < 0 || i > grid.n || j > grid.n) return null;
       move = { kind: "roadblock", node: { i: Math.round(i), j: Math.round(j) } };
       break;
     }
@@ -53,6 +53,10 @@ export function parseDecision(raw: unknown, city: City): DispatchDecision | null
  */
 export class RemoteDispatcher implements Dispatcher {
   readonly name = "ai";
+  /** The game waits this long before it covers the turn with a scripted move. */
+  readonly answerWithinMs = 1500;
+  /** A slower answer still counts if it lands within this time. */
+  readonly lateAnswerMs = 6000;
   constructor(private url: string) {}
 
   async decide(view: DispatchView, city: City): Promise<DispatchDecision> {

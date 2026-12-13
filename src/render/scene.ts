@@ -6,7 +6,7 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { City } from "../city/city";
 import { Game } from "../sim/game";
-import { CarLook, CarMesh, flashCar, makeCar } from "./cars";
+import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { Life, Particles } from "./life";
 import { radial } from "./textures";
 import { WorldInfo, buildWorld, cutaway } from "./world";
@@ -91,7 +91,7 @@ export class Renderer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? 1.5 : 1.75));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.25;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene.background = new THREE.Color(0x0b1222);
@@ -99,10 +99,14 @@ export class Renderer {
     this.camera = new THREE.PerspectiveCamera(46, 1, 1, 1500);
 
     // Cold moonlight from above, a warm bounce from the street lights below.
-    this.scene.add(new THREE.HemisphereLight(0x7088c0, 0x2a2018, 0.6));
-    const moon = new THREE.DirectionalLight(0xbfd0ff, 0.55);
+    this.scene.add(new THREE.HemisphereLight(0x7f96d0, 0x3a2c20, 1.05));
+    const moon = new THREE.DirectionalLight(0xbfd0ff, 0.8);
     moon.position.set(-200, 400, -150);
     this.scene.add(moon);
+    // A soft fill from the camera's side so the walls that face the player are not black.
+    const fill = new THREE.DirectionalLight(0x8fa6e0, 0.55);
+    fill.position.set(60, 120, 400);
+    this.scene.add(fill);
 
     this.scene.environment = nightEnvironment(this.renderer);
     this.scene.environmentIntensity = 0.6;
@@ -112,6 +116,7 @@ export class Renderer {
     this.life = new Life(this.world, city.seed + 5, mobile ? 0.6 : 1);
     this.scene.add(this.life.group);
 
+    loadCarModels();
     this.player = makeCar("player");
     this.playerAlt = makeCar("alt");
     this.playerAlt.group.visible = false;
@@ -324,6 +329,7 @@ export class Renderer {
     }
     mesh.group.position.set(pos.x, 0, pos.z);
     mesh.group.rotation.y = -heading;
+    applyModel(mesh);
     flashCar(mesh, this.time, phase, braking);
   }
 
@@ -373,7 +379,7 @@ export class Renderer {
         this.roadblocks.set(key, g);
         this.scene.add(g);
       }
-      (g.userData.cars as CarMesh[]).forEach((c, k) => flashCar(c, this.time, k * 2, false));
+      (g.userData.cars as CarMesh[]).forEach((c, k) => (applyModel(c), flashCar(c, this.time, k * 2, false)));
     }
     for (const [key, g] of this.roadblocks) {
       if (!live.has(key)) {
@@ -397,6 +403,7 @@ export class Renderer {
     const fx = Math.cos(p.heading);
     const fz = Math.sin(p.heading);
     const fwd = p.vel.x * fx + p.vel.z * fz;
+    applyModel(active);
     flashCar(active, this.time, 0, fwd < this.lastFwd - 0.05 || Math.abs(fwd) < 0.5);
     this.lastFwd = fwd;
     this.headlight.position.set(p.pos.x + fx * 2, 1.4, p.pos.z + fz * 2);
@@ -450,8 +457,8 @@ export class Renderer {
     const target = new THREE.Vector3(p.pos.x + p.vel.x * look, 0, p.pos.z + p.vel.z * look);
     // Phones held upright see less road across, so pull the camera up.
     const narrow = this.camera.aspect < 1 ? Math.min(1.7, Math.pow(1 / this.camera.aspect, 0.65)) : 1;
-    const height = (46 + speed * 0.55) * narrow;
-    const desired = new THREE.Vector3(target.x, height, target.z + height * 0.62);
+    const height = (30 + speed * 0.45) * narrow;
+    const desired = new THREE.Vector3(target.x, height, target.z + height * 0.95);
     const k = 1 - Math.exp(-dt * 3.5);
     if (this.camPos.lengthSq() === 0) {
       this.camPos.copy(desired);
@@ -466,7 +473,7 @@ export class Renderer {
       this.camera.position.z += (Math.random() - 0.5) * a * 1.6;
     }
     this.camera.lookAt(this.camTarget);
-    const fov = 46 + Math.min(8, speed * 0.2);
+    const fov = 50 + Math.min(8, speed * 0.2);
     if (Math.abs(fov - this.camera.fov) > 0.05) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();

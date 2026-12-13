@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { beamTexture, radial } from "./textures";
 
 export type CarLook = "player" | "alt" | "police" | "sedan" | "taxi" | "van" | "plow";
@@ -13,6 +14,77 @@ export interface CarMesh {
   /** Coloured glow the light bar throws on the road. */
   poolA?: THREE.Mesh;
   poolB?: THREE.Mesh;
+  look?: CarLook;
+  /** True once the AI-made model (if any) has replaced the built body. */
+  modelled?: boolean;
+}
+
+/**
+ * AI-made car models in public/models. Each one, once loaded, replaces the
+ * built body of every car of its look; the lights, beams and shadow stay.
+ * A missing file leaves the built car, so the game never waits on them.
+ */
+const MODEL_FILES: Partial<Record<CarLook, string>> = { player: "car-player.glb", police: "car-police.glb", taxi: "car-taxi.glb", sedan: "car-sedan.glb" };
+/** Turn needed so each model's nose points along +x, found by looking at it. */
+const MODEL_YAW: Partial<Record<CarLook, number>> = {};
+const models: Partial<Record<CarLook, THREE.Object3D>> = {};
+let modelsAsked = false;
+
+export function loadCarModels(): void {
+  if (modelsAsked || typeof document === "undefined") return;
+  modelsAsked = true;
+  const loader = new GLTFLoader();
+  for (const [look, file] of Object.entries(MODEL_FILES) as Array<[CarLook, string]>) {
+    loader.load(
+      `${import.meta.env.BASE_URL}models/${file}`,
+      (gltf) => (models[look] = fitModel(gltf.scene, look)),
+      undefined,
+      () => {},
+    );
+  }
+}
+
+/** Scale a model to car size, nose along +x, wheels on the ground, centred. */
+function fitModel(scene: THREE.Object3D, look: CarLook): THREE.Object3D {
+  const holder = new THREE.Group();
+  holder.add(scene);
+  let box = new THREE.Box3().setFromObject(scene);
+  let size = box.getSize(new THREE.Vector3());
+  // Lay the long side along x.
+  if (size.z > size.x) scene.rotation.y = Math.PI / 2;
+  scene.rotation.y += MODEL_YAW[look] ?? 0;
+  scene.updateMatrixWorld(true);
+  box = new THREE.Box3().setFromObject(scene);
+  size = box.getSize(new THREE.Vector3());
+  const k = 4.7 / size.x;
+  scene.scale.setScalar(k);
+  scene.updateMatrixWorld(true);
+  box = new THREE.Box3().setFromObject(scene);
+  const c = box.getCenter(new THREE.Vector3());
+  scene.position.set(-c.x, -box.min.y, -c.z);
+  scene.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    for (const mat of Array.isArray(m.material) ? m.material : [m.material]) {
+      const sm = mat as THREE.MeshStandardMaterial;
+      // Generated models come out matte; a little gloss catches the street lights.
+      if (sm.roughness !== undefined) sm.roughness = Math.min(sm.roughness, 0.45);
+      if (sm.metalness !== undefined) sm.metalness = Math.max(sm.metalness, 0.25);
+    }
+  });
+  return holder;
+}
+
+/** Swap the built body for the AI-made model when it has loaded. Cheap to call every frame. */
+export function applyModel(c: CarMesh): void {
+  if (c.modelled || !c.look) return;
+  const model = models[c.look];
+  if (!model) return;
+  c.group.traverse((o) => {
+    if (o.userData.body) o.visible = false;
+  });
+  c.group.add(model.clone());
+  c.modelled = true;
 }
 
 const shared = {
@@ -86,13 +158,14 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
 
   // Body and glasshouse are side profiles extruded across the car's width, with rounded edges.
   const tall = van || plow;
-  g.add(new THREE.Mesh(extrudeProfile(tall ? VAN_BODY : SEDAN_BODY, W - 0.16, 0.08), bodyMat));
-  g.add(new THREE.Mesh(extrudeProfile(tall ? VAN_GLASS : SEDAN_GLASS, W - (tall ? 0.1 : 0.34), 0.06), shared.glass));
-  if (!tall) g.add(new THREE.Mesh(extrudeProfile(SEDAN_ROOF, W - 0.36, 0.05), bodyMat));
+  const body = (m: THREE.Object3D) => ((m.userData.body = true), m);
+  g.add(body(new THREE.Mesh(extrudeProfile(tall ? VAN_BODY : SEDAN_BODY, W - 0.16, 0.08), bodyMat)));
+  g.add(body(new THREE.Mesh(extrudeProfile(tall ? VAN_GLASS : SEDAN_GLASS, W - (tall ? 0.1 : 0.34), 0.06), shared.glass)));
+  if (!tall) g.add(body(new THREE.Mesh(extrudeProfile(SEDAN_ROOF, W - 0.36, 0.05), bodyMat)));
   // Dark sills give the body some depth.
   const sill = new THREE.Mesh(new THREE.BoxGeometry(L - 1.6, 0.16, W + 0.02), shared.trim);
   sill.position.set(0, 0.42, 0);
-  g.add(sill);
+  g.add(body(sill));
 
   for (const [x, z] of [
     [L * 0.32, W / 2],
@@ -104,13 +177,13 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
     wheel.position.set(x, 0.42, z);
     const rim = new THREE.Mesh(shared.rim, shared.chrome);
     rim.position.set(x, 0.42, z + Math.sign(z) * 0.17);
-    g.add(wheel, rim);
+    g.add(body(wheel), body(rim));
   }
   const bumperF = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.25, W), shared.trim);
   bumperF.position.set(L / 2 + 0.08, 0.42, 0);
   const bumperR = bumperF.clone();
   bumperR.position.x = -L / 2 - 0.08;
-  g.add(bumperF, bumperR);
+  g.add(body(bumperF), body(bumperR));
 
   const tail = new THREE.MeshBasicMaterial({ color: 0xff2020 });
   tail.toneMapped = false;
@@ -126,12 +199,12 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
   const tg = decal(shared.tailGlow, 3, 3.2, -L / 2 - 1.2, 0xffffff, 0.8);
   g.add(tg);
 
-  const mesh: CarMesh = { group: g, tail };
+  const mesh: CarMesh = { group: g, tail, look };
 
   if (look === "police") {
     const doors = new THREE.Mesh(new THREE.BoxGeometry(L * 0.5, 0.36, W + 0.02), new THREE.MeshStandardMaterial({ color: 0x14306e, roughness: 0.4, metalness: 0.4 }));
     doors.position.set(-0.1, 0.66, 0);
-    g.add(doors);
+    g.add(body(doors));
     mesh.flashA = Object.assign(new THREE.MeshBasicMaterial({ color: 0xff1030 }), { toneMapped: false });
     mesh.flashB = Object.assign(new THREE.MeshBasicMaterial({ color: 0x2050ff }), { toneMapped: false });
     const a = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.18, 0.7), mesh.flashA);
@@ -149,7 +222,7 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
     const signMat = Object.assign(new THREE.MeshBasicMaterial({ color: 0xffe9a0 }), { toneMapped: false });
     const sign = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 0.9), signMat);
     sign.position.set(-0.45, 1.78, 0);
-    g.add(sign);
+    g.add(body(sign));
   }
   if (plow) {
     const blade = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.9, W + 1.4), new THREE.MeshStandardMaterial({ color: 0xf0c020, roughness: 0.5, metalness: 0.4 }));

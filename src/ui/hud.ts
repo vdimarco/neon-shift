@@ -94,8 +94,9 @@ export class Hud {
       status.className = "";
     } else status.textContent = "";
 
-    const swap = $("swap");
-    swap.style.display = game.phase === "escape" && game.swapsLeft > 0 ? "" : "none";
+    const canSwap = game.phase === "escape" && game.swapsLeft > 0;
+    $("swap").style.display = canSwap ? "" : "none";
+    $("swapbtn").classList.toggle("ready", canSwap && game.inAlleyNow());
 
     this.drawMini(game);
   }
@@ -195,7 +196,7 @@ export class Hud {
     $("end-body").textContent =
       `${game.job?.name ?? ""}: you kept $${(entry?.take ?? 0).toLocaleString()}. Bank: $${game.campaign.bank.toLocaleString()}.` +
       (last ? ` That was the last night. Final score: $${game.campaign.bank.toLocaleString()}.` : "");
-    $("end-next").textContent = last ? "New campaign (Enter)" : "Next night (Enter)";
+    $("end-next").textContent = last ? "New campaign" : "Next night";
   }
 
   hideEnd() {

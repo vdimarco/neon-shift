@@ -368,3 +368,23 @@ export function beamTexture(): THREE.CanvasTexture {
 export function puff(): THREE.CanvasTexture {
   return radial("rgba(255,255,255,1)", "rgba(255,255,255,0)", 64);
 }
+
+/** A reflection streak: brightest in a soft line down the middle, fading at the ends. */
+export function streakTexture(): THREE.CanvasTexture {
+  const { c, g } = canvas(64, 256);
+  const img = g.createImageData(64, 256);
+  for (let y = 0; y < 256; y++) {
+    const v = y / 255;
+    const along = Math.pow(Math.sin(Math.PI * v), 1.6) * (1 - v * 0.5);
+    for (let x = 0; x < 64; x++) {
+      const u = (x - 31.5) / 32;
+      const across = Math.exp(-u * u * 5);
+      const a = along * across;
+      const i = (y * 64 + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
+      img.data[i + 3] = Math.round(255 * a);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return tex(c, true, false);
+}

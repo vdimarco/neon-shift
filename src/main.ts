@@ -33,7 +33,8 @@ const saveCampaign = (c: Campaign) => {
 const city = generateCity(seed);
 let campaign = loadCampaign();
 const canvas = document.getElementById("view") as HTMLCanvasElement;
-const renderer = new Renderer(canvas, city);
+const mobile = matchMedia("(pointer: coarse)").matches || Math.min(window.innerWidth, window.innerHeight) < 600;
+const renderer = new Renderer(canvas, city, mobile);
 const hud = new Hud(city);
 const input = new Input(window);
 const audio = new Audio();
@@ -70,10 +71,38 @@ function resize() {
   renderer.resize(window.innerWidth, window.innerHeight);
 }
 window.addEventListener("resize", resize);
+window.visualViewport?.addEventListener("resize", resize);
 resize();
+// No pinch zoom, double-tap zoom or long-press menu while playing.
+for (const ev of ["gesturestart", "dblclick", "contextmenu"]) document.addEventListener(ev, (e) => e.preventDefault());
+document.getElementById("soundbtn")!.addEventListener("click", () => {
+  audio.start();
+  audio.muted = !audio.muted;
+  hud.toast(audio.muted ? "Sound off" : "Sound on");
+});
 document.getElementById("end-next")!.addEventListener("click", next);
 
 newNight();
+
+// Step the picture quality down if frames run slow for a few seconds.
+let slowFor = 0;
+let fastFor = 0;
+const lockQuality = params.get("q");
+if (lockQuality !== null) renderer.setLevel(Number(lockQuality));
+function watchFrameRate(dt: number) {
+  if (document.hidden || lockQuality !== null) return;
+  if (dt > 1 / 40) slowFor += dt;
+  else slowFor = Math.max(0, slowFor - dt * 0.5);
+  if (dt < 1 / 58) fastFor += dt;
+  else fastFor = 0;
+  if (slowFor > 3 && renderer.quality > 0) {
+    renderer.setLevel(renderer.quality - 1);
+    slowFor = 0;
+  } else if (fastFor > 20 && renderer.quality < (mobile ? 1 : 2)) {
+    renderer.setLevel(renderer.quality + 1);
+    fastFor = 0;
+  }
+}
 
 const STEP = 1 / 60;
 let acc = 0;
@@ -102,7 +131,11 @@ function frame(now: number) {
       hud.radio(ev.text, ev.source);
       audio.say(ev.text);
     }
-    if (ev.type === "crash") audio.crash(ev.speed);
+    if (ev.type === "crash") {
+      audio.crash(ev.speed);
+      renderer.crash(ev.speed, game.player.pos);
+      if (ev.speed > 10) navigator.vibrate?.(Math.min(120, ev.speed * 5));
+    }
   }
 
   if (game.over && !endShown) {
@@ -114,8 +147,10 @@ function frame(now: number) {
 
   const nearest = game.units.reduce((m, u) => Math.min(m, dist(u.car.pos, game.player.pos)), Infinity);
   audio.update(Math.hypot(game.player.vel.x, game.player.vel.z), nearest, game.time);
+  document.body.classList.toggle("menu", game.phase === "briefing" || endShown);
   hud.update(game, dt);
   renderer.render(game, dt);
+  watchFrameRate(dt);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

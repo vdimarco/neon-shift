@@ -181,12 +181,12 @@ export class Life {
   private one = new THREE.Vector3(1.2, 1.2, 1.2);
   private up = new THREE.Vector3(0, 1, 0);
 
-  constructor(world: WorldInfo, seed: number) {
+  constructor(world: WorldInfo, seed: number, density = 1) {
     const r = painter(seed);
     for (const w of world.walks) {
       const n = w.district === "downtown" ? 9 : w.district === "ravine" ? 3 : w.district === "port" ? 1 : 4 + Math.min(4, Math.floor(w.shops / 2));
       const P = 2 * (w.rect.maxX - w.rect.minX + w.rect.maxZ - w.rect.minZ);
-      for (let k = 0; k < n; k++) {
+      for (let k = 0; k < Math.round(n * density); k++) {
         const idle = r() < 0.18;
         this.walkers.push({
           rect: w.rect,
@@ -221,7 +221,7 @@ export class Life {
 
     this.steam = new Plumes(world.vents, 0xe8eef8, 1.6, 7, 4.5, 8);
     this.smoke = new Plumes(world.chimneys, 0x9aa3b4, 1.3, 6, 6, 5);
-    this.snow = new Snow(4500, 220, 110);
+    this.snow = new Snow(Math.round(4500 * density), 220, 110);
     this.group.add(this.steam.p.points, this.smoke.p.points, this.snow.p.points);
   }
 

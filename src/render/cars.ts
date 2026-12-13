@@ -16,11 +16,13 @@ export interface CarMesh {
 }
 
 const shared = {
-  glass: new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.08, metalness: 0.9, emissive: 0x05080d }),
+  glass: new THREE.MeshPhysicalMaterial({ color: 0x0b1018, roughness: 0.05, metalness: 0.9, clearcoat: 1, emissive: 0x05080d }),
   tyre: new THREE.MeshStandardMaterial({ color: 0x0d0d0f, roughness: 0.9 }),
   trim: new THREE.MeshStandardMaterial({ color: 0x18191c, roughness: 0.5, metalness: 0.6 }),
   head: Object.assign(new THREE.MeshBasicMaterial({ color: 0xfff3d6 }), { toneMapped: false }),
-  wheel: new THREE.CylinderGeometry(0.42, 0.42, 0.32, 12).rotateX(Math.PI / 2),
+  wheel: new THREE.CylinderGeometry(0.42, 0.42, 0.32, 14).rotateX(Math.PI / 2),
+  rim: new THREE.CylinderGeometry(0.24, 0.24, 0.02, 10).rotateX(Math.PI / 2),
+  chrome: new THREE.MeshStandardMaterial({ color: 0xc8ccd4, roughness: 0.25, metalness: 1 }),
   shadow: radial("rgba(0,0,0,0.7)", "rgba(0,0,0,0)"),
   beam: beamTexture(),
   red: radial("rgba(255,30,50,0.85)", "rgba(255,30,50,0)"),
@@ -50,14 +52,30 @@ function decal(tex: THREE.Texture, w: number, l: number, x: number, color = 0xff
   return m;
 }
 
-/** A low-poly car, nose along +x, with lights that glow and a soft shadow. */
+type Profile = Array<[number, number]>;
+// Side views (x forward, y up) in metres.
+const SEDAN_BODY: Profile = [[-2.25, 0.34], [2.25, 0.34], [2.32, 0.62], [2.24, 0.82], [1.9, 0.94], [0.8, 1.04], [-1.55, 1.04], [-2.15, 0.96], [-2.3, 0.7]];
+const SEDAN_GLASS: Profile = [[0.86, 1.0], [0.05, 1.56], [-1.0, 1.56], [-1.62, 1.0]];
+const SEDAN_ROOF: Profile = [[0.08, 1.54], [-1.02, 1.54], [-0.98, 1.62], [0.02, 1.62]];
+const VAN_BODY: Profile = [[-2.5, 0.34], [2.5, 0.34], [2.56, 0.72], [2.42, 1.08], [2.05, 1.22], [1.55, 2.08], [1.35, 2.16], [-2.42, 2.16], [-2.52, 2.04]];
+const VAN_GLASS: Profile = [[2.07, 1.26], [1.6, 2.04], [1.52, 2.04], [1.95, 1.26]];
+
+function extrudeProfile(pts: Profile, width: number, bevel: number): THREE.BufferGeometry {
+  const shape = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: width, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, curveSegments: 4 });
+  geo.translate(0, 0, -width / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** A car, nose along +x, with lights that glow and a soft shadow. */
 export function makeCar(look: CarLook, color?: number): CarMesh {
   const g = new THREE.Group();
   const van = look === "van";
   const plow = look === "plow";
-  const L = van ? 5.0 : 4.5;
+  const L = van || plow ? 5.0 : 4.5;
   const W = 2.0;
-  const bodyMat = new THREE.MeshStandardMaterial({ color: color ?? BODY[look], roughness: 0.3, metalness: 0.55 });
+  const bodyMat = new THREE.MeshPhysicalMaterial({ color: color ?? BODY[look], roughness: 0.35, metalness: 0.5, clearcoat: 1, clearcoatRoughness: 0.12 });
 
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(L + 1.6, W + 1.4).rotateX(-Math.PI / 2),
@@ -66,29 +84,15 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
   shadow.position.y = 0.04;
   g.add(shadow);
 
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(L, 0.65, W), bodyMat);
-  lower.position.y = 0.62;
-  g.add(lower);
-  // Hood and boot slope in a little.
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(L * 0.28, 0.18, W * 0.92), bodyMat);
-  hood.position.set(L * 0.34, 1.02, 0);
-  g.add(hood);
-
-  if (van) {
-    const box = new THREE.Mesh(new THREE.BoxGeometry(L * 0.72, 1.4, W * 0.98), bodyMat);
-    box.position.set(-L * 0.12, 1.6, 0);
-    g.add(box);
-    const ws = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.7, W * 0.85), shared.glass);
-    ws.position.set(L * 0.25, 1.55, 0);
-    g.add(ws);
-  } else {
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(L * 0.46, 0.62, W * 0.86), shared.glass);
-    cabin.position.set(-L * 0.06, 1.25, 0);
-    g.add(cabin);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(L * 0.36, 0.1, W * 0.84), bodyMat);
-    roof.position.set(-L * 0.08, 1.6, 0);
-    g.add(roof);
-  }
+  // Body and glasshouse are side profiles extruded across the car's width, with rounded edges.
+  const tall = van || plow;
+  g.add(new THREE.Mesh(extrudeProfile(tall ? VAN_BODY : SEDAN_BODY, W - 0.16, 0.08), bodyMat));
+  g.add(new THREE.Mesh(extrudeProfile(tall ? VAN_GLASS : SEDAN_GLASS, W - (tall ? 0.1 : 0.34), 0.06), shared.glass));
+  if (!tall) g.add(new THREE.Mesh(extrudeProfile(SEDAN_ROOF, W - 0.36, 0.05), bodyMat));
+  // Dark sills give the body some depth.
+  const sill = new THREE.Mesh(new THREE.BoxGeometry(L - 1.6, 0.16, W + 0.02), shared.trim);
+  sill.position.set(0, 0.42, 0);
+  g.add(sill);
 
   for (const [x, z] of [
     [L * 0.32, W / 2],
@@ -98,21 +102,23 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
   ]) {
     const wheel = new THREE.Mesh(shared.wheel, shared.tyre);
     wheel.position.set(x, 0.42, z);
-    g.add(wheel);
+    const rim = new THREE.Mesh(shared.rim, shared.chrome);
+    rim.position.set(x, 0.42, z + Math.sign(z) * 0.17);
+    g.add(wheel, rim);
   }
   const bumperF = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.25, W), shared.trim);
-  bumperF.position.set(L / 2 + 0.05, 0.42, 0);
+  bumperF.position.set(L / 2 + 0.08, 0.42, 0);
   const bumperR = bumperF.clone();
-  bumperR.position.x = -L / 2 - 0.05;
+  bumperR.position.x = -L / 2 - 0.08;
   g.add(bumperF, bumperR);
 
   const tail = new THREE.MeshBasicMaterial({ color: 0xff2020 });
   tail.toneMapped = false;
   for (const s of [-0.68, 0.68]) {
     const h = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.2, 0.42), shared.head);
-    h.position.set(L / 2 + 0.01, 0.78, s);
+    h.position.set(L / 2 + 0.04, 0.72, s);
     const t = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.2, 0.46), tail);
-    t.position.set(-L / 2 - 0.01, 0.8, s);
+    t.position.set(-L / 2 - 0.04, 0.82, s);
     g.add(h, t);
   }
   // Headlight beams on the road and a red glow behind.
@@ -124,14 +130,14 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
 
   if (look === "police") {
     const doors = new THREE.Mesh(new THREE.BoxGeometry(L * 0.5, 0.36, W + 0.02), new THREE.MeshStandardMaterial({ color: 0x14306e, roughness: 0.4, metalness: 0.4 }));
-    doors.position.set(-0.1, 0.68, 0);
+    doors.position.set(-0.1, 0.66, 0);
     g.add(doors);
     mesh.flashA = Object.assign(new THREE.MeshBasicMaterial({ color: 0xff1030 }), { toneMapped: false });
     mesh.flashB = Object.assign(new THREE.MeshBasicMaterial({ color: 0x2050ff }), { toneMapped: false });
     const a = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.18, 0.7), mesh.flashA);
-    a.position.set(-0.3, 1.74, -0.42);
+    a.position.set(-0.45, 1.72, -0.42);
     const b = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.18, 0.7), mesh.flashB);
-    b.position.set(-0.3, 1.74, 0.42);
+    b.position.set(-0.45, 1.72, 0.42);
     g.add(a, b);
     mesh.poolA = decal(shared.red, 14, 14, -1.5);
     mesh.poolA.position.z = -3;
@@ -142,7 +148,7 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
   if (look === "taxi") {
     const signMat = Object.assign(new THREE.MeshBasicMaterial({ color: 0xffe9a0 }), { toneMapped: false });
     const sign = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 0.9), signMat);
-    sign.position.set(-0.3, 1.8, 0);
+    sign.position.set(-0.45, 1.78, 0);
     g.add(sign);
   }
   if (plow) {
@@ -152,7 +158,7 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
     g.add(blade);
     mesh.flashA = Object.assign(new THREE.MeshBasicMaterial({ color: 0xff9a10 }), { toneMapped: false });
     const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.3, 8), mesh.flashA);
-    beacon.position.set(-0.4, 1.8, 0);
+    beacon.position.set(0.6, 2.3, 0);
     g.add(beacon);
     mesh.poolA = decal(shared.amber, 16, 16, 0);
     g.add(mesh.poolA);

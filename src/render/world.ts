@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Building, City, District, roadCenter } from "../city/city";
 import { Rect } from "../core/math";
-import { SHOP_NAMES, asphalt, facade, painter, radial, signAtlas, snowGround, storefronts } from "./textures";
+import { SHOP_NAMES, asphalt, facade, painter, radial, signAtlas, snowGround, storefronts, streakTexture } from "./textures";
 
 /**
  * Shared uniforms for the see-through cut. Walls between the camera and the
@@ -268,6 +268,8 @@ export function buildWorld(city: City): WorldInfo {
   const chimneys: THREE.Vector3[] = [];
   const beacons: THREE.Vector3[] = [];
   const skylights: THREE.BufferGeometry[] = [];
+  /** Bright things whose light streaks across the wet road. */
+  const glints: Array<{ x: number; z: number; color: THREE.Color; w: number; len: number }> = [];
   const tint = new THREE.Color();
 
   const facesRoad = (b: Building) => {
@@ -326,6 +328,13 @@ export function buildWorld(city: City): WorldInfo {
       roofY = b.height + ch;
       roofW = cw;
       roofD = cd;
+    }
+    if (b.district === "residential") {
+      for (let y = shopBand + 3; y < b.height - 1; y += 3) {
+        const ledge = new THREE.BoxGeometry(w + 0.3, 0.2, d + 0.3);
+        ledge.translate(cx, y, cz);
+        roofGeos.push(colorize(ledge, new THREE.Color(0.62, 0.6, 0.56)));
+      }
     }
     if (shopBand) {
       // Dark base under the storefronts.
@@ -421,12 +430,14 @@ export function buildWorld(city: City): WorldInfo {
         const v = Math.floor(rnd() * 4);
         setUV(shop, v / 4, (v + 1) / 4, 0, 1);
         addAttr(shop, "aLit", lit ? 1 : 0.08);
+        if (lit && rnd() < 0.5) glints.push({ x: px + f.nx * (SIDE + 1.6), z: pz + f.nz * (SIDE + 1.6), color: new THREE.Color(0xffc98a).multiplyScalar(0.45), w: sw * 0.5, len: 5 });
         shopGeos.push(shop);
         if (lit && rnd() < 0.85) {
           const row = Math.floor(rnd() * SHOP_NAMES.length);
           const signW = Math.min(sw * 0.8, 7.5);
           const sign = wallQuad(px + f.nx * 0.12, 4.75, pz + f.nz * 0.12, f.nx, f.nz, signW, signW / 8);
           setUV(sign, 0, 1, 1 - (row + 1) / SHOP_NAMES.length, 1 - row / SHOP_NAMES.length);
+          glints.push({ x: px + f.nx * (SIDE + 2.2), z: pz + f.nz * (SIDE + 2.2), color: new THREE.Color(SHOP_NAMES[row].color), w: signW * 0.45, len: 7 });
           addAttr(sign, "aPhase", rnd() < 0.12 ? rnd() * 100 + 1 : 0);
           signGeos.push(sign);
         }
@@ -572,6 +583,16 @@ export function buildWorld(city: City): WorldInfo {
     depthWrite: false,
   });
   const pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2), poolMat, lights.length);
+  // Soft cones of light under each lamp, where the falling snow catches the glow.
+  const coneMat = new THREE.MeshBasicMaterial({
+    color: 0xffc890,
+    transparent: true,
+    opacity: 0.05,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(3.4, 7.7, 16, 1, true), coneMat, lights.length);
   const up = new THREE.Vector3(0, 1, 0);
   lights.forEach(({ p, yaw }, k) => {
     // The pole's arm runs along local -x; turn it to face the road.
@@ -583,7 +604,11 @@ export function buildWorld(city: City): WorldInfo {
     lamps.setMatrixAt(k, m);
     m.compose(new THREE.Vector3(arm.x, 0.32, arm.z), new THREE.Quaternion(), sc.set(1, 1, 1));
     pools.setMatrixAt(k, m);
+    m.compose(new THREE.Vector3(arm.x, 3.85, arm.z), new THREE.Quaternion(), sc.set(1, 1, 1));
+    cones.setMatrixAt(k, m);
+    glints.push({ x: arm.x, z: arm.z + 1, color: new THREE.Color(0xffb46e).multiplyScalar(0.7), w: 1.6, len: 10 });
   });
+  group.add(cones);
   group.add(poles, lamps, pools);
 
   // ---- Holiday lights strung across downtown streets.
@@ -701,6 +726,48 @@ export function buildWorld(city: City): WorldInfo {
   const beaconMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 8, 6), beaconMat, beacons.length);
   beacons.forEach((p, i) => beaconMesh.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)));
   group.add(beaconMesh);
+
+  // Streaks of reflected light on the wet road, stretched toward the camera.
+  const streakTex = streakTexture();
+  const streaks: THREE.BufferGeometry[] = [];
+  for (const gl of glints) {
+    const sg = new THREE.PlaneGeometry(gl.w, gl.len).rotateX(-Math.PI / 2);
+    sg.translate(gl.x, 0.035, gl.z + gl.len * 0.35);
+    streaks.push(colorize(sg, gl.color));
+  }
+  if (streaks.length) {
+    group.add(
+      new THREE.Mesh(
+        mergeGeometries(streaks),
+        new THREE.MeshBasicMaterial({ map: streakTex, vertexColors: true, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
+      ),
+    );
+  }
+
+  // The city goes on past the map edge: a ring of lit towers in the haze.
+  const far: THREE.BufferGeometry[] = [];
+  const farTile: [number, number] = styles.downtown.tile;
+  const place = (x: number, z: number) => {
+    const fw = 18 + rnd() * 26;
+    const fd = 18 + rnd() * 26;
+    const fh = 18 + rnd() * 60;
+    const fg = wallBox(fw, fh, fd, farTile, rnd(), 0);
+    fg.translate(x, fh / 2, z);
+    far.push(colorize(fg, new THREE.Color().setHSL(0, 0, 0.6 + rnd() * 0.3)));
+  };
+  for (let x = -260; x < S + 260; x += 36 + rnd() * 20) {
+    place(x, -40 - rnd() * 200);
+  }
+  for (let z = 0; z < S + 10; z += 36 + rnd() * 20) {
+    place(-40 - rnd() * 200, z);
+    place(S + 40 + rnd() * 200, z);
+  }
+  group.add(
+    new THREE.Mesh(
+      mergeGeometries(far),
+      new THREE.MeshStandardMaterial({ map: styles.downtown.map, emissiveMap: styles.downtown.glow, emissive: 0xffffff, emissiveIntensity: 0.7, vertexColors: true, roughness: 0.6 }),
+    ),
+  );
 
   // Manhole steam vents in the busier districts.
   const vents: THREE.Vector3[] = [];

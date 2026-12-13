@@ -629,6 +629,11 @@ export class Game {
     this.say("A driver you hit called the police.");
   }
 
+  /** True while the player's car is inside an alley, where a swap works. */
+  inAlleyNow(): boolean {
+    return inAlley(this.city, this.player.pos);
+  }
+
   /** Speed of the player in km/h, for the HUD. */
   speedKmh(): number {
     return Math.round(len(this.player.vel) * 3.6);

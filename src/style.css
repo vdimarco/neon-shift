@@ -53,3 +53,73 @@ html, body { margin: 0; height: 100%; background: #05070d; color: var(--ink); ov
 .job-risk, .job-dist { font-size: 12px; color: var(--muted); }
 button.primary { background: var(--amber); color: #111; border: 0; border-radius: 8px; padding: 10px 18px; font: inherit; font-weight: 700; cursor: pointer; }
 @media (max-width: 700px) { #minimap { width: 140px; height: 140px; } #help { display: none; } }
+
+/* ---- Touch controls and phone layout ---- */
+html, body, #view { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+#touch, #soundbtn { display: none; }
+body.touch #touch { display: block; }
+body.menu #touch { display: none; }
+#radio:has(#radio-log:empty) { display: none; }
+body.touch #soundbtn { display: block; }
+body.touch #help, body.touch .keys-hint, body.touch .job-key { display: none; }
+#stick {
+  position: fixed; left: calc(16px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom));
+  width: min(42vw, 230px); height: 86px; border-radius: 43px;
+  background: rgba(10, 16, 30, 0.55); border: 1px solid rgba(255,255,255,0.14);
+  display: flex; align-items: center; justify-content: center; touch-action: none;
+}
+#knob { width: 70px; height: 70px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #b9c6dc 60%, #8090aa); box-shadow: 0 2px 10px rgba(0,0,0,0.5); pointer-events: none; transition: transform 0.06s linear; }
+#stick .hint { position: absolute; bottom: -18px; font-size: 11px; color: var(--muted); letter-spacing: 0.1em; pointer-events: none; }
+#pedals {
+  position: fixed; right: calc(14px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom));
+  display: grid; grid-template-columns: 74px 92px; grid-template-rows: 56px 86px; gap: 10px; touch-action: none;
+}
+.tbtn {
+  border-radius: 18px; border: 1px solid rgba(255,255,255,0.18); background: rgba(10, 16, 30, 0.6);
+  color: var(--ink); font: 700 13px/1 inherit; letter-spacing: 0.08em; touch-action: none;
+}
+.tbtn.down { background: rgba(255, 176, 32, 0.35); border-color: var(--amber); transform: scale(0.96); }
+.tbtn.gas { grid-column: 2; grid-row: 1 / span 2; background: rgba(62, 224, 122, 0.22); border-color: rgba(62,224,122,0.6); font-size: 16px; }
+.tbtn.gas.down { background: rgba(62, 224, 122, 0.5); }
+#brake { grid-column: 1; grid-row: 2; }
+#hand { grid-column: 1; grid-row: 1; }
+#swapbtn { position: fixed; right: calc(14px + env(safe-area-inset-right)); bottom: calc(190px + env(safe-area-inset-bottom)); width: 92px; height: 40px; opacity: 0.45; }
+#swapbtn.ready { opacity: 1; border-color: var(--amber); color: var(--amber); animation: pulse 0.8s infinite alternate; }
+.iconbtn { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: 40px; height: 40px; border-radius: 50%; background: var(--panel); color: var(--ink); border: 1px solid rgba(255,255,255,0.12); font-size: 18px; }
+
+/* Phones: compact HUD so the road stays visible. */
+@media (max-width: 760px), (max-height: 520px) {
+  .panel { padding: 6px 10px; border-radius: 8px; }
+  #hud-top-left { top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); min-width: 0; }
+  #hud-top-left .row { font-size: 12px; margin-top: 2px; }
+  #hud-top-left .label { width: 40px; font-size: 10px; }
+  .bar { width: 64px; height: 6px; }
+  #hud-top-right { top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); min-width: 0; }
+  #heat { font-size: 18px; letter-spacing: 1px; }
+  #status { font-size: 10px; }
+  #swap { display: none !important; }
+  #minimap { width: 96px; height: 96px; top: calc(86px + env(safe-area-inset-top)); bottom: auto; right: calc(8px + env(safe-area-inset-right)); opacity: 0.9; }
+  #hud-top-left .money { display: none; }
+  #radio { left: calc(8px + env(safe-area-inset-left)); top: calc(84px + env(safe-area-inset-top)); bottom: auto; width: min(60vw, 360px); padding: 4px 8px; pointer-events: none; background: rgba(8,12,22,0.5); }
+  .radio-head { display: none; }
+  .radio-line { font-size: 11px; padding: 1px 0; }
+  .radio-line:not(:first-child) { display: none; }
+  #toast { top: auto; bottom: calc(210px + env(safe-area-inset-bottom)); font-size: 13px; padding: 6px 12px; }
+  .card { padding: 16px; max-height: 92vh; overflow: auto; }
+  .card h1 { font-size: 26px; }
+  .card p { font-size: 13px; margin: 8px 0; }
+  #jobs { grid-template-columns: 1fr; gap: 8px; margin: 10px 0; }
+  .job { padding: 10px 12px; }
+  .job-pay { font-size: 18px; margin: 2px 0; }
+  #soundbtn { top: auto; bottom: calc(118px + env(safe-area-inset-bottom)); left: calc(20px + env(safe-area-inset-left)); transform: none; width: 34px; height: 34px; font-size: 15px; }
+}
+/* Short landscape phones: jobs side by side again. */
+@media (max-height: 520px) and (min-width: 600px) {
+  #jobs { grid-template-columns: repeat(3, 1fr); }
+  #minimap { left: calc(8px + env(safe-area-inset-left)); right: auto; top: calc(84px + env(safe-area-inset-top)); }
+  #radio { left: 50%; transform: translateX(-50%); top: calc(8px + env(safe-area-inset-top)); width: min(42vw, 380px); }
+  #toast { bottom: auto; top: 30%; }
+  #swapbtn { bottom: calc(150px + env(safe-area-inset-bottom)); }
+  #pedals { grid-template-rows: 48px 72px; }
+  #stick { height: 76px; }
+}

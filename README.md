@@ -40,13 +40,18 @@ The campaign is 10 nights in one city. Each night the dispatcher unlocks a new
 tactic (search sweeps on night 2, roadblocks on night 3, the helicopter on
 night 5), and it remembers where you slipped away on earlier nights.
 
+The city is busy. Ordinary drivers keep to their lane, brake for you and turn
+at random. Hit one while the police have lost you, and the driver calls it in:
+the police learn where you are. People on the sidewalks step back from a fast
+car.
+
 ## Code
 
 | Folder | What it holds |
 | --- | --- |
 | `src/city` | Seeded city generator, road graph and street names |
 | `src/sim` | Car handling, the game rules, police AI and the dispatchers |
-| `src/render` | three.js scene: buildings, lights, snow, cars, camera |
+| `src/render` | three.js scene: buildings, shop fronts, neon signs, people, steam, snow, cars, camera, glow |
 | `src/ui` | HUD, minimap and menus |
 | `server` | The AI dispatcher: request checks, prompt, model call and spending cap |
 | `api` | Serverless entry that serves the AI dispatcher at `/api/dispatch` |

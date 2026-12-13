@@ -159,22 +159,22 @@ export function facade(style: Style, seed: number): Facade {
 }
 
 export const SHOP_NAMES: Array<{ name: string; color: string }> = [
-  { name: "NOODLES", color: "#ff3d6e" },
-  { name: "PAWN", color: "#ffd23d" },
-  { name: "24 HR", color: "#3dffb0" },
-  { name: "DINER", color: "#ff7a2d" },
-  { name: "PHARMACY", color: "#3dff7a" },
-  { name: "ARCADE", color: "#b05cff" },
-  { name: "LAUNDRY", color: "#5cc8ff" },
-  { name: "PIZZA", color: "#ff4d2d" },
-  { name: "TATTOO", color: "#ff3dd8" },
-  { name: "HOTEL", color: "#ffe066" },
-  { name: "DELI", color: "#7dff3d" },
-  { name: "RECORDS", color: "#3d9bff" },
-  { name: "BOWLING", color: "#ff5c8a" },
-  { name: "KARAOKE", color: "#d65cff" },
-  { name: "BAKERY", color: "#ffb347" },
-  { name: "BAR", color: "#ff2d55" },
+  { name: "NOODLES", color: "#ffb347" },
+  { name: "PAWN", color: "#ffe2a8" },
+  { name: "24 HR", color: "#ff7a4d" },
+  { name: "DINER", color: "#ffb347" },
+  { name: "PHARMACY", color: "#ffe2a8" },
+  { name: "ARCADE", color: "#ff7a4d" },
+  { name: "LAUNDRY", color: "#ffb347" },
+  { name: "PIZZA", color: "#ffe2a8" },
+  { name: "TATTOO", color: "#ff7a4d" },
+  { name: "HOTEL", color: "#ffb347" },
+  { name: "DELI", color: "#ffe2a8" },
+  { name: "RECORDS", color: "#ff7a4d" },
+  { name: "BOWLING", color: "#ffb347" },
+  { name: "KARAOKE", color: "#ffe2a8" },
+  { name: "BAKERY", color: "#ff7a4d" },
+  { name: "BAR", color: "#ffb347" },
 ];
 
 /** One row per shop: the sign text in neon tubes on a dark backing. Rows are 1/16 of the texture. */

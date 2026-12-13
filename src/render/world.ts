@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Building, City, District, roadCenter } from "../city/city";
 import { Rect } from "../core/math";
-import { SHOP_NAMES, asphalt, facade, painter, radial, roofTexture, signAtlas, snowGround, storefronts, streakTexture, useArt } from "./textures";
+import { SHOP_NAMES, asphalt, facade, painter, radial, roofTexture, signAtlas, snowGround, storefronts, useArt } from "./textures";
 
 /**
  * Shared uniforms for the see-through cut. Walls between the camera and the
@@ -657,7 +657,8 @@ export function buildWorld(city: City): WorldInfo {
 
   // ---- Holiday lights strung across downtown streets.
   const bulbs: Array<{ p: THREE.Vector3; c: THREE.Color }> = [];
-  const bulbColors = [0xff3344, 0x33ff66, 0xffcc33, 0x3399ff, 0xff66cc].map((h) => new THREE.Color(h));
+  // One warm white, so the street reads as calm, not a party.
+  const bulbColors = [0xffe2b0, 0xffd08a].map((h) => new THREE.Color(h));
   const downtownBlocks = city.blocks.filter((b) => b.district === "downtown");
   for (const b of downtownBlocks) {
     for (let s = 0; s < 3; s++) {
@@ -678,7 +679,7 @@ export function buildWorld(city: City): WorldInfo {
     const bulbMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 6, 4), bulbMat, bulbs.length);
     bulbs.forEach((bb, i) => {
       bulbMesh.setMatrixAt(i, m.makeTranslation(bb.p.x, bb.p.y, bb.p.z));
-      bulbMesh.setColorAt(i, bb.c.clone().multiplyScalar(2.2));
+      bulbMesh.setColorAt(i, bb.c.clone().multiplyScalar(1.4));
     });
     group.add(bulbMesh);
   }
@@ -719,7 +720,7 @@ export function buildWorld(city: City): WorldInfo {
       const r = 6.2 * (1 - h / 19) + 0.3;
       const a = k * 0.9;
       treeLights.setMatrixAt(k, m.makeTranslation(tx + Math.cos(a) * r, h, tz + Math.sin(a) * r));
-      treeLights.setColorAt(k, bulbColors[k % bulbColors.length].clone().multiplyScalar(2.5));
+      treeLights.setColorAt(k, bulbColors[k % bulbColors.length].clone().multiplyScalar(1.6));
     }
     group.add(treeLights);
     const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.9), lampMat);
@@ -770,23 +771,6 @@ export function buildWorld(city: City): WorldInfo {
   const beaconMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 8, 6), beaconMat, beacons.length);
   beacons.forEach((p, i) => beaconMesh.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)));
   group.add(beaconMesh);
-
-  // Streaks of reflected light on the wet road, stretched toward the camera.
-  const streakTex = streakTexture();
-  const streaks: THREE.BufferGeometry[] = [];
-  for (const gl of glints) {
-    const sg = new THREE.PlaneGeometry(gl.w, gl.len).rotateX(-Math.PI / 2);
-    sg.translate(gl.x, 0.035, gl.z + gl.len * 0.35);
-    streaks.push(colorize(sg, gl.color));
-  }
-  if (streaks.length) {
-    group.add(
-      new THREE.Mesh(
-        mergeGeometries(streaks),
-        new THREE.MeshBasicMaterial({ map: streakTex, vertexColors: true, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }),
-      ),
-    );
-  }
 
   // The city goes on past the map edge: a ring of lit towers in the haze.
   const far: THREE.BufferGeometry[] = [];

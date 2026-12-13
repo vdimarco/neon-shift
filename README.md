@@ -60,6 +60,15 @@ car.
 The game rules in `src/sim` never touch the renderer, so the tests run them
 headless. `npm test` runs everything.
 
+### Art
+
+`public/art` holds AI-made pictures, shrunk for phones (under 500 KB in all).
+`useArt` in `src/render/textures.ts` draws each one over a painted texture
+once it loads, so the city shows at once and keeps its painted look if a
+picture fails. Bright warm parts of the wall and shop pictures become the glow
+map, so lit windows light up at night. The car pictures show on the start and
+end screens.
+
 ### The dispatcher
 
 `src/sim/dispatcher.ts` defines the moves the police can make (send a car, set
@@ -117,6 +126,7 @@ This list grows as the build goes on.
 | --- | --- |
 | Claude (Anthropic) | Wrote the design doc, the code and the tests with the developer |
 | Claude API (`claude-opus-5-5`) | Runs the police dispatcher during play: picks each police move and writes the radio line |
+| Higgsfield image generation (`gpt_image_2_6`) | Made the building, shop front, roof and road textures and the four car pictures in `public/art` |
 | Browser speech synthesis | Reads the police radio lines out loud (built into the browser) |
 
 ## Reused work

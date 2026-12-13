@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Building, City, District, roadCenter } from "../city/city";
 import { Rect } from "../core/math";
-import { SHOP_NAMES, asphalt, facade, painter, radial, signAtlas, snowGround, storefronts, streakTexture } from "./textures";
+import { SHOP_NAMES, asphalt, facade, painter, radial, signAtlas, snowGround, storefronts, streakTexture, useArt } from "./textures";
 
 /**
  * Shared uniforms for the see-through cut. Walls between the camera and the
@@ -133,6 +133,8 @@ export function buildWorld(city: City): WorldInfo {
   road.rotation.x = -Math.PI / 2;
   road.position.set(S / 2, 0, S / 2);
   group.add(road);
+  // The AI-made asphalt is darker than the painted one, so lift the tint when it arrives.
+  useArt(asp.map, "asphalt.jpg", undefined, () => (road.material as THREE.MeshStandardMaterial).color.set(0xe2e6ee));
 
   const snowTex = snowGround(city.seed + 3);
   const outsideTex = snowTex.clone();
@@ -256,6 +258,9 @@ export function buildWorld(city: City): WorldInfo {
     residential: facade("brick", city.seed + 12),
     port: facade("warehouse", city.seed + 13),
   };
+  useArt(styles.downtown.map, "tower.jpg", styles.downtown.glow);
+  useArt(styles.residential.map, "brick.jpg", styles.residential.glow);
+  useArt(styles.port.map, "warehouse.jpg", styles.port.glow);
   const wallGeos: Record<string, THREE.BufferGeometry[]> = { downtown: [], residential: [], port: [] };
   const roofGeos: THREE.BufferGeometry[] = [];
   const roofTint = new THREE.Color();
@@ -462,7 +467,7 @@ export function buildWorld(city: City): WorldInfo {
         map: st.map,
         emissiveMap: st.glow,
         emissive: 0xffffff,
-        emissiveIntensity: k === "downtown" ? 0.85 : 1.1,
+        emissiveIntensity: k === "downtown" ? 1.1 : 1.35,
         vertexColors: true,
         roughness: k === "downtown" ? 0.35 : 0.9,
         metalness: k === "downtown" ? 0.5 : 0,
@@ -470,7 +475,8 @@ export function buildWorld(city: City): WorldInfo {
     );
     group.add(new THREE.Mesh(mergeGeometries(wallGeos[k]), mat));
   }
-  const roofSnow = snowGround(city.seed + 31);
+  const roofSnow = snowGround(city.seed + 31, 512);
+  useArt(roofSnow, "roof.jpg");
   roofSnow.repeat.set(1 / 8, 1 / 8);
   const roofAll = mergeGeometries(roofGeos);
   // World-space UVs from x and z so the snow texture keeps its scale.
@@ -483,6 +489,7 @@ export function buildWorld(city: City): WorldInfo {
   if (rockGeos.length) group.add(new THREE.Mesh(mergeGeometries(rockGeos), new THREE.MeshStandardMaterial({ color: 0x6a6e76, flatShading: true, roughness: 1 })));
 
   const shopTex = storefronts(city.seed + 21);
+  useArt(shopTex.map, "shops.jpg", shopTex.glow);
   const shopMat = withCutaway(
     new THREE.MeshStandardMaterial({ map: shopTex.map, emissiveMap: shopTex.glow, emissive: 0xffffff, emissiveIntensity: 1.5, roughness: 0.3, metalness: 0.2 }),
   );

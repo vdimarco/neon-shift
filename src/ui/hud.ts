@@ -192,6 +192,9 @@ export class Hud {
     const titles: Record<string, string> = { safe: "Clean getaway", busted: "Busted", wrecked: "Wrecked" };
     $("end-title").textContent = titles[game.phase] ?? "";
     $("end-title").className = game.phase;
+    const car = $("end-car") as HTMLImageElement;
+    car.src = `./art/${game.phase === "busted" ? "car-police" : "car-player"}.webp`;
+    car.className = `end-car ${game.phase}`;
     const entry = game.campaign.log[game.campaign.log.length - 1];
     $("end-body").textContent =
       `${game.job?.name ?? ""}: you kept $${(entry?.take ?? 0).toLocaleString()}. Bank: $${game.campaign.bank.toLocaleString()}.` +

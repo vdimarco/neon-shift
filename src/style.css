@@ -43,6 +43,14 @@ html, body { margin: 0; height: 100%; background: #05070d; color: var(--ink); ov
 .card h1.safe { color: var(--green); }
 .card h1.busted, .card h1.wrecked { color: var(--red); }
 .card p { color: #c4cddc; line-height: 1.5; }
+.card { position: relative; }
+.hero { float: right; width: 240px; margin: -6px -6px 6px 16px; text-align: center; }
+.hero img { display: block; filter: drop-shadow(0 6px 10px rgba(0,0,0,0.6)); }
+.hero-main { width: 100%; }
+.hero-row { display: flex; gap: 4px; margin-top: -6px; }
+.hero-row img { width: 33%; opacity: 0.85; }
+.end-car { float: right; width: 180px; margin: -6px -6px 6px 12px; filter: drop-shadow(0 6px 10px rgba(0,0,0,0.6)); }
+.end-car.wrecked { filter: grayscale(0.8) brightness(0.6) drop-shadow(0 6px 10px rgba(0,0,0,0.6)); transform: rotate(-8deg); }
 .sub { color: var(--muted); margin-top: 4px; }
 #jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
 .job { text-align: left; background: #121a2c; border: 1px solid #263452; color: var(--ink); border-radius: 10px; padding: 14px; cursor: pointer; font: inherit; position: relative; }
@@ -107,6 +115,9 @@ body.touch #help, body.touch .keys-hint, body.touch .job-key { display: none; }
   #toast { top: auto; bottom: calc(210px + env(safe-area-inset-bottom)); font-size: 13px; padding: 6px 12px; }
   .card { padding: 16px; max-height: 92vh; overflow: auto; }
   .card h1 { font-size: 26px; }
+  .hero { width: 120px; margin: -4px -4px 4px 8px; }
+  .hero-row { display: none; }
+  .end-car { width: 110px; }
   .card p { font-size: 13px; margin: 8px 0; }
   #jobs { grid-template-columns: 1fr; gap: 8px; margin: 10px 0; }
   .job { padding: 10px 12px; }

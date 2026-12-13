@@ -315,9 +315,8 @@ export function asphalt(seed: number): { map: THREE.CanvasTexture; rough: THREE.
 }
 
 /** Packed snow on sidewalks: footprints and grit. */
-export function snowGround(seed: number): THREE.CanvasTexture {
+export function snowGround(seed: number, S = 256): THREE.CanvasTexture {
   const rnd = painter(seed);
-  const S = 256;
   const { c, g } = canvas(S, S);
   g.fillStyle = "#c9d2e0";
   g.fillRect(0, 0, S, S);
@@ -387,4 +386,46 @@ export function streakTexture(): THREE.CanvasTexture {
   }
   g.putImageData(img, 0, 0);
   return tex(c, true, false);
+}
+
+/**
+ * Swap a painted texture for a picture from public/art once it loads. The
+ * painted one shows until then, and stays if the picture never comes. The
+ * picture is drawn into the same canvas at the same size, so the GPU texture
+ * keeps its shape. With a glow texture, the bright warm parts of the picture
+ * (lit windows, lamps) become the glow map, so they light up at night.
+ */
+export function useArt(target: THREE.CanvasTexture, file: string, glow?: THREE.CanvasTexture, onLoad?: () => void): void {
+  if (typeof Image === "undefined" || typeof document === "undefined") return;
+  const img = new Image();
+  img.decoding = "async";
+  img.onload = () => {
+    const c = target.image as HTMLCanvasElement;
+    c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+    target.needsUpdate = true;
+    if (glow) {
+      const gc = glow.image as HTMLCanvasElement;
+      const g = gc.getContext("2d", { willReadFrequently: true })!;
+      g.drawImage(img, 0, 0, gc.width, gc.height);
+      const d = g.getImageData(0, 0, gc.width, gc.height);
+      const px = d.data;
+      for (let i = 0; i < px.length; i += 4) {
+        const r = px[i] / 255;
+        const gr = px[i + 1] / 255;
+        const b = px[i + 2] / 255;
+        const lum = 0.3 * r + 0.55 * gr + 0.15 * b;
+        // Snow on ledges is bright but cold; lit rooms are bright and warm.
+        const warm = Math.min(1, Math.max(0.25, (r - b) * 2.5 + 0.55));
+        const t = Math.min(1, Math.max(0, (lum - 0.42) / 0.38));
+        const k = t * t * (3 - 2 * t) * warm;
+        px[i] *= k;
+        px[i + 1] *= k;
+        px[i + 2] *= k;
+      }
+      g.putImageData(d, 0, 0);
+      glow.needsUpdate = true;
+    }
+    onLoad?.();
+  };
+  img.src = `${import.meta.env.BASE_URL}art/${file}`;
 }

@@ -22,7 +22,13 @@ function loadCampaign(): Campaign {
   }
   return newCampaign();
 }
-const saveCampaign = (c: Campaign) => localStorage.setItem(SAVE_KEY, JSON.stringify(c));
+const saveCampaign = (c: Campaign) => {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(c));
+  } catch {
+    /* no storage (private mode or a sandboxed page): the campaign lasts this visit only */
+  }
+};
 
 const city = generateCity(seed);
 let campaign = loadCampaign();

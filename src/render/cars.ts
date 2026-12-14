@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { loadGltf } from "./models";
 import { beamTexture, radial } from "./textures";
 
 export type CarLook = "player" | "alt" | "police" | "sedan" | "taxi" | "van" | "plow";
@@ -33,14 +33,10 @@ let modelsAsked = false;
 export function loadCarModels(): void {
   if (modelsAsked || typeof document === "undefined") return;
   modelsAsked = true;
-  const loader = new GLTFLoader();
   for (const [look, file] of Object.entries(MODEL_FILES) as Array<[CarLook, string]>) {
-    loader.load(
-      `${import.meta.env.BASE_URL}models/${file}`,
-      (gltf) => (models[look] = fitModel(gltf.scene, look)),
-      undefined,
-      () => {},
-    );
+    loadGltf(`${import.meta.env.BASE_URL}models/${file}`, (scene) => {
+      if (scene) models[look] = fitModel(scene, look);
+    });
   }
 }
 

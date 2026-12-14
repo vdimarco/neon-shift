@@ -67,14 +67,20 @@ function toUnit(scene: THREE.Object3D): Unit {
   return { parts, aspect: new THREE.Vector3(size.x / size.y, 1, size.z / size.y) };
 }
 
+/**
+ * Load a model as .glb, or as a .gltf.json copy with the data inside it, for
+ * hosts that serve JSON but not .glb files (such as the test page).
+ */
+export function loadGltf(url: string, done: (scene: THREE.Object3D | null) => void): void {
+  const loader = new GLTFLoader();
+  loader.load(url, (g) => done(g.scene), undefined, () =>
+    loader.load(url.replace(/\.glb$/, ".gltf.json"), (g) => done(g.scene), undefined, () => done(null)),
+  );
+}
+
 function load(file: string): Promise<Unit | null> {
   return new Promise((resolve) => {
-    new GLTFLoader().load(
-      `${import.meta.env.BASE_URL}models/${file}`,
-      (gltf) => resolve(toUnit(gltf.scene)),
-      undefined,
-      () => resolve(null),
-    );
+    loadGltf(`${import.meta.env.BASE_URL}models/${file}`, (scene) => resolve(scene ? toUnit(scene) : null));
   });
 }
 

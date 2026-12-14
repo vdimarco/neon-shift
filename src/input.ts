@@ -1,9 +1,85 @@
 import { PlayerInput } from "./sim/game";
 
-/** Keyboard and gamepad input, merged into one PlayerInput each frame. */
+/** On-screen controls for phones and tablets: a steering pad on the left, pedals on the right. */
+class Touch {
+  steer = 0;
+  gas = false;
+  brake = false;
+  hand = false;
+  private swapTaps = 0;
+  private stickId: number | null = null;
+  private stickX0 = 0;
+  readonly active: boolean;
+
+  constructor() {
+    const root = document.getElementById("touch");
+    this.active = !!root && (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window);
+    if (!root || !this.active) return;
+    document.body.classList.add("touch");
+    const pad = document.getElementById("stick")!;
+    const knob = document.getElementById("knob")!;
+    const range = () => pad.clientWidth * 0.42;
+    pad.addEventListener("pointerdown", (e) => {
+      this.stickId = e.pointerId;
+      this.stickX0 = pad.getBoundingClientRect().left + pad.clientWidth / 2;
+      pad.setPointerCapture(e.pointerId);
+      move(e);
+    });
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== this.stickId) return;
+      const dx = Math.max(-1, Math.min(1, (e.clientX - this.stickX0) / range()));
+      this.steer = Math.abs(dx) < 0.08 ? 0 : dx;
+      knob.style.transform = `translateX(${dx * range()}px)`;
+    };
+    const end = (e: PointerEvent) => {
+      if (e.pointerId !== this.stickId) return;
+      this.stickId = null;
+      this.steer = 0;
+      knob.style.transform = "";
+    };
+    pad.addEventListener("pointermove", move);
+    pad.addEventListener("pointerup", end);
+    pad.addEventListener("pointercancel", end);
+    const hold = (id: string, set: (v: boolean) => void) => {
+      const el = document.getElementById(id)!;
+      el.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        el.classList.add("down");
+        set(true);
+        navigator.vibrate?.(8);
+      });
+      const off = () => {
+        el.classList.remove("down");
+        set(false);
+      };
+      el.addEventListener("pointerup", off);
+      el.addEventListener("pointercancel", off);
+      el.addEventListener("lostpointercapture", off);
+    };
+    hold("gas", (v) => (this.gas = v));
+    hold("brake", (v) => (this.brake = v));
+    hold("hand", (v) => (this.hand = v));
+    document.getElementById("swapbtn")!.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.swapTaps++;
+    });
+  }
+
+  takeSwap(): boolean {
+    if (this.swapTaps > 0) {
+      this.swapTaps = 0;
+      return true;
+    }
+    return false;
+  }
+}
+
+/** Keyboard, gamepad and touch input, merged into one PlayerInput each frame. */
 export class Input {
   private keys = new Set<string>();
   private pressed = new Set<string>();
+  readonly touch = new Touch();
 
   constructor(target: Window) {
     target.addEventListener("keydown", (e) => {
@@ -37,6 +113,13 @@ export class Input {
     let steer = (k.has("d") || k.has("arrowright") ? 1 : 0) - (k.has("a") || k.has("arrowleft") ? 1 : 0);
     let handbrake = k.has(" ");
     let swap = this.tapped("e");
+    const t = this.touch;
+    if (t.active) {
+      if (t.gas || t.brake) throttle = (t.gas ? 1 : 0) - (t.brake ? 1 : 0);
+      if (t.steer) steer = t.steer;
+      if (t.hand) handbrake = true;
+      if (t.takeSwap()) swap = true;
+    }
 
     const pads = typeof navigator !== "undefined" && navigator.getGamepads ? navigator.getGamepads() : [];
     for (const pad of pads) {

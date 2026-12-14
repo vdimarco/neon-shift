@@ -94,8 +94,9 @@ export class Hud {
       status.className = "";
     } else status.textContent = "";
 
-    const swap = $("swap");
-    swap.style.display = game.phase === "escape" && game.swapsLeft > 0 ? "" : "none";
+    const canSwap = game.phase === "escape" && game.swapsLeft > 0;
+    $("swap").style.display = canSwap ? "" : "none";
+    $("swapbtn").classList.toggle("ready", canSwap && game.inAlleyNow());
 
     this.drawMini(game);
   }
@@ -191,11 +192,14 @@ export class Hud {
     const titles: Record<string, string> = { safe: "Clean getaway", busted: "Busted", wrecked: "Wrecked" };
     $("end-title").textContent = titles[game.phase] ?? "";
     $("end-title").className = game.phase;
+    const car = $("end-car") as HTMLImageElement;
+    car.src = `./art/${game.phase === "busted" ? "car-police" : "car-player"}.webp`;
+    car.className = `end-car ${game.phase}`;
     const entry = game.campaign.log[game.campaign.log.length - 1];
     $("end-body").textContent =
       `${game.job?.name ?? ""}: you kept $${(entry?.take ?? 0).toLocaleString()}. Bank: $${game.campaign.bank.toLocaleString()}.` +
       (last ? ` That was the last night. Final score: $${game.campaign.bank.toLocaleString()}.` : "");
-    $("end-next").textContent = last ? "New campaign (Enter)" : "Next night (Enter)";
+    $("end-next").textContent = last ? "New campaign" : "Next night";
   }
 
   hideEnd() {

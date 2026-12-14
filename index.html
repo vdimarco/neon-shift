@@ -2,16 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#05070d" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <title>Night Shift</title>
+    <meta name="claude:search" content="Night Shift is a top-down getaway driving game set in a snowy lake city at night. You pick a job, rob it, then escape police cars that a dispatcher sends after you, with roadblocks and a helicopter on later nights. It looks like a dark 3D city seen from above, with street lights, snow and a radio log. A car chase and heist game in a 10-night campaign." />
   </head>
   <body>
     <canvas id="view"></canvas>
 
     <div id="hud-top-left" class="panel">
       <div id="night" class="small">Night 1 of 10</div>
-      <div class="row"><span class="label">Bank</span> <span id="bank">$0</span></div>
-      <div class="row"><span class="label">Take</span> <span id="take">–</span></div>
+      <div class="row money"><span class="label">Bank</span> <span id="bank">$0</span></div>
+      <div class="row money"><span class="label">Take</span> <span id="take">–</span></div>
       <div class="row"><span class="label">Speed</span> <span id="speed">0 km/h</span></div>
       <div class="row"><span class="label">Car</span> <span class="bar"><span id="damage"></span></span></div>
     </div>
@@ -31,21 +34,41 @@
     <div id="toast"></div>
     <div id="help" class="small">WASD or arrows: drive · Space: handbrake · E: swap cars · M: sound</div>
 
+    <div id="touch">
+      <div id="stick" aria-label="Steer"><div id="knob"></div><span class="hint">◀ steer ▶</span></div>
+      <div id="pedals">
+        <button id="swapbtn" class="tbtn small-btn" aria-label="Swap cars">SWAP</button>
+        <button id="hand" class="tbtn" aria-label="Handbrake">DRIFT</button>
+        <button id="brake" class="tbtn" aria-label="Brake and reverse">BRAKE</button>
+        <button id="gas" class="tbtn gas" aria-label="Gas">GAS</button>
+      </div>
+    </div>
+    <button id="soundbtn" class="iconbtn" aria-label="Sound on or off">♪</button>
+
     <div id="briefing" class="overlay">
       <div class="card">
+        <div class="hero" aria-hidden="true">
+          <img class="hero-main" src="./art/car-player.webp" alt="" />
+          <div class="hero-row">
+            <img src="./art/car-taxi.webp" alt="" />
+            <img src="./art/car-sedan.webp" alt="" />
+            <img src="./art/car-police.webp" alt="" />
+          </div>
+        </div>
         <h1>NIGHT SHIFT</h1>
         <div class="sub"><span id="brief-night"></span> · <span id="brief-bank"></span></div>
         <p>Pick a job. Do it, trip the alarm, lose the police and reach a safehouse. The dispatcher learns how you run.</p>
         <div id="jobs"></div>
-        <div class="small">Press 1, 2 or 3, or click a job.</div>
+        <div class="small keys-hint">Press 1, 2 or 3, or click a job.</div>
       </div>
     </div>
 
     <div id="end" class="overlay">
       <div class="card">
+        <img id="end-car" class="end-car" src="./art/car-player.webp" alt="" aria-hidden="true" />
         <h1 id="end-title"></h1>
         <p id="end-body"></p>
-        <button id="end-next" class="primary">Next night (Enter)</button>
+        <button id="end-next" class="primary">Next night</button>
       </div>
     </div>
 

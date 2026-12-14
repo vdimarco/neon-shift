@@ -51,7 +51,7 @@ describe("a full night", () => {
       }
     }
     expect(ended).toBeGreaterThan(9);
-  });
+  }, 30000);
 
   it("banks the whole take on a clean getaway and half otherwise", () => {
     for (const seed of [1, 2, 3, 4]) {

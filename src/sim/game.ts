@@ -1,6 +1,7 @@
 import {
   City,
   JobSite,
+  crossStreets,
   inAlley,
   jobsForNight,
   lineOfSight,
@@ -22,6 +23,7 @@ import {
   tacticsForNight,
 } from "./dispatcher";
 import { Driver } from "./driver";
+import { Traffic, TrafficCar } from "./traffic";
 
 export type Phase = "briefing" | "drive" | "robbing" | "escape" | "safe" | "busted" | "wrecked" | "campaignOver";
 
@@ -30,6 +32,8 @@ export const SIGHT_RANGE = 70;
 export const HELI_SIGHT = 34;
 export const ROB_RADIUS = 8;
 export const SAFE_RADIUS = 9;
+/** Ordinary cars on the streets each night. */
+export const TRAFFIC_COUNT = 24;
 
 export type UnitMode = "respond" | "pursue" | "search" | "leave";
 
@@ -106,6 +110,9 @@ export class Game {
 
   units: PoliceUnit[] = [];
   roadblocks: Roadblock[] = [];
+  /** Ordinary drivers on the city streets. */
+  traffic: Traffic;
+  private witnessCooldown = 0;
   heli: Heli | null = null;
   budget = 0;
   private nextUnitId = 1;
@@ -124,6 +131,7 @@ export class Game {
     this.dispatcher = dispatcher ?? this.fallback;
     this.jobs = jobsForNight(city, campaign.night);
     this.player = newCar(city.spawn, Math.PI / 2);
+    this.traffic = new Traffic(city, city.seed * 7 + campaign.night * 13, TRAFFIC_COUNT, city.spawn);
   }
 
   get night(): number {
@@ -185,6 +193,13 @@ export class Game {
     }
 
     this.stepPolice(dt);
+    this.witnessCooldown = Math.max(0, this.witnessCooldown - dt);
+    this.traffic.step(
+      dt,
+      [this.player, ...this.units.map((u) => u.car)],
+      this.obstacles(),
+      new Set(this.roadblocks.map((r) => `${r.node.i},${r.node.j}`)),
+    );
     this.carCollisions();
 
     if (this.player.damage >= 100 && !this.over) this.end("wrecked");
@@ -559,14 +574,19 @@ export class Game {
   }
 
   private carCollisions() {
-    const cars: CarState[] = [this.player, ...this.units.map((u) => u.car)];
+    const bodies: Array<{ car: CarState; traffic?: TrafficCar; police?: boolean }> = [
+      { car: this.player },
+      ...this.units.map((u) => ({ car: u.car, police: true })),
+      ...this.traffic.cars.map((t) => ({ car: t.car, traffic: t })),
+    ];
     const r = PLAYER_CAR.radius * 2;
-    for (let a = 0; a < cars.length; a++) {
-      for (let b = a + 1; b < cars.length; b++) {
-        const A = cars[a];
-        const B = cars[b];
+    for (let a = 0; a < bodies.length; a++) {
+      for (let b = a + 1; b < bodies.length; b++) {
+        const A = bodies[a].car;
+        const B = bodies[b].car;
         const dx = B.pos.x - A.pos.x;
         const dz = B.pos.z - A.pos.z;
+        if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
         const d = Math.hypot(dx, dz);
         if (d >= r || d < 1e-6) continue;
         const nx = dx / d;
@@ -575,23 +595,43 @@ export class Game {
         A.pos = { x: A.pos.x - nx * push, z: A.pos.z - nz * push };
         B.pos = { x: B.pos.x + nx * push, z: B.pos.z + nz * push };
         const rel = (A.vel.x - B.vel.x) * nx + (A.vel.z - B.vel.z) * nz;
-        if (rel > 0) {
-          A.vel = { x: A.vel.x - nx * rel * 0.6, z: A.vel.z - nz * rel * 0.6 };
-          B.vel = { x: B.vel.x + nx * rel * 0.6, z: B.vel.z + nz * rel * 0.6 };
-          if (rel > 8) {
-            A.damage = Math.min(100, A.damage + rel * 0.8);
-            B.damage = Math.min(100, B.damage + rel * 0.8);
-            if (a === 0) {
-              this.events.push({ type: "crash", speed: rel });
-              if (this.phase === "escape" && this.bumpCooldown <= 0 && this.heat > 0) {
-                this.bumpCooldown = 6;
-                this.raiseHeat("You rammed a police car. Heat is up.");
-              }
-            }
+        if (rel <= 0) continue;
+        A.vel = { x: A.vel.x - nx * rel * 0.6, z: A.vel.z - nz * rel * 0.6 };
+        B.vel = { x: B.vel.x + nx * rel * 0.6, z: B.vel.z + nz * rel * 0.6 };
+        if (rel > 5) {
+          for (const body of [bodies[a], bodies[b]]) if (body.traffic) this.traffic.knock(body.traffic);
+        }
+        if (rel <= 8) continue;
+        A.damage = Math.min(100, A.damage + rel * 0.8);
+        B.damage = Math.min(100, B.damage + rel * 0.8);
+        if (a !== 0) continue;
+        this.events.push({ type: "crash", speed: rel });
+        if (bodies[b].police) {
+          if (this.phase === "escape" && this.bumpCooldown <= 0 && this.heat > 0) {
+            this.bumpCooldown = 6;
+            this.raiseHeat("You rammed a police car. Heat is up.");
           }
+        } else if (bodies[b].traffic) {
+          this.witness();
         }
       }
     }
+  }
+
+  /** A driver you hit calls it in: the police learn where you are, but you are not in sight. */
+  private witness() {
+    if (this.phase !== "escape" || this.heat <= 0 || this.spotted || this.witnessCooldown > 0) return;
+    this.witnessCooldown = 10;
+    this.lastSeen = { ...this.player.pos };
+    this.lastSeenVel = { ...this.player.vel };
+    this.unseenFor = 0;
+    this.radio(`Dispatch, a caller reports a hit and run at ${crossStreets(this.city, this.player.pos)}.`, "dispatch");
+    this.say("A driver you hit called the police.");
+  }
+
+  /** True while the player's car is inside an alley, where a swap works. */
+  inAlleyNow(): boolean {
+    return inAlley(this.city, this.player.pos);
   }
 
   /** Speed of the player in km/h, for the HUD. */

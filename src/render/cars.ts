@@ -26,7 +26,7 @@ export interface CarMesh {
  */
 const MODEL_FILES: Partial<Record<CarLook, string>> = { player: "car-player.glb", police: "car-police.glb", taxi: "car-taxi.glb", sedan: "car-sedan.glb" };
 /** Turn needed so each model's nose points along +x, found by looking at it. */
-const MODEL_YAW: Partial<Record<CarLook, number>> = {};
+const MODEL_YAW: Partial<Record<CarLook, number>> = { player: Math.PI, police: Math.PI, taxi: Math.PI, sedan: Math.PI };
 const models: Partial<Record<CarLook, THREE.Object3D>> = {};
 let modelsAsked = false;
 

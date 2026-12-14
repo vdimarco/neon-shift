@@ -3,7 +3,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { City, District } from "../city/city";
 import { painter } from "./textures";
-import { WorldInfo, withCutaway } from "./world";
+import { WorldInfo, visualHeight, withCutaway } from "./world";
 
 /**
  * AI-made building and street-prop models from public/models. When the
@@ -122,10 +122,14 @@ export function loadCityModels(city: City, world: WorldInfo): void {
         yaw = gaps[0].yaw;
       }
       const turned = Math.abs(Math.sin(yaw)) > 0.5;
+      const front = turned ? d : w;
+      // Keep the model's own proportions where the lot allows, so windows are not squashed flat.
+      const vh = visualHeight(lot);
+      const h = Math.min(vh * 1.5, Math.max(vh * 0.8, front / got.get(kind)!.aspect.x));
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3((lot.rect.minX + lot.rect.maxX) / 2, 0, (lot.rect.minZ + lot.rect.maxZ) / 2),
         q.setFromAxisAngle(up, yaw),
-        new THREE.Vector3(turned ? d : w, lot.height, turned ? w : d),
+        new THREE.Vector3(front, h, turned ? w : d),
       );
       const list = mats.get(kind) ?? [];
       list.push(m);

@@ -69,6 +69,17 @@ picture fails. Bright warm parts of the wall and shop pictures become the glow
 map, so lit windows light up at night. The car pictures show on the start and
 end screens.
 
+### Models
+
+`public/models` holds AI-made 3D models: 4 cars, 6 buildings and 6 street
+props, shrunk for phones with glTF Transform (WebP textures, quantized
+meshes, 4.2 MB in all). `src/render/cars.ts` swaps each car's built body for
+its model once it loads. `src/render/models.ts` fits a building model to
+every lot, facing the nearer street, and draws each kind as one instanced
+mesh; it only replaces the code-built city when every district has a model.
+Street props go along the curbs and alleys. Without the files the code-built
+city and cars stay.
+
 ### The dispatcher
 
 `src/sim/dispatcher.ts` defines the moves the police can make (send a car, set
@@ -127,6 +138,7 @@ This list grows as the build goes on.
 | Claude (Anthropic) | Wrote the design doc, the code and the tests with the developer |
 | Claude API (`claude-opus-5-5`) | Runs the police dispatcher during play: picks each police move and writes the radio line |
 | Higgsfield image generation (`gpt_image_2_6`) | Made the building, shop front and road textures and the four car pictures in `public/art` |
+| Higgsfield image-to-3D (`meshy_v7_image_to_3d`) | Turned AI-made reference pictures into the 3D cars, buildings and street props in `public/models` |
 | Browser speech synthesis | Reads the police radio lines out loud (built into the browser) |
 
 ## Reused work

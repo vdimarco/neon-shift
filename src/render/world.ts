@@ -99,6 +99,10 @@ function setUV(geo: THREE.BufferGeometry, u0: number, u1: number, v0: number, v1
 
 export interface WorldInfo {
   group: THREE.Group;
+  /** The code-built buildings, hidden when the AI-made building models arrive. */
+  buildings: THREE.Group;
+  /** Lots to draw buildings on (long lots already split), without the ravine. */
+  lots: Building[];
   /** Called each frame to flicker signs and blink lights. */
   update(time: number): void;
   chimneys: THREE.Vector3[];
@@ -497,6 +501,9 @@ export function buildWorld(city: City): WorldInfo {
     }
   }
 
+  // Everything drawn for the buildings goes in one group, so AI-made models can replace it whole.
+  const buildings = new THREE.Group();
+  group.add(buildings);
   for (const k of ["downtown", "residential", "port"] as const) {
     if (!wallGeos[k].length) continue;
     const st = styles[k];
@@ -511,7 +518,7 @@ export function buildWorld(city: City): WorldInfo {
         metalness: k === "downtown" ? 0.5 : 0,
       }),
     );
-    group.add(new THREE.Mesh(mergeGeometries(wallGeos[k]), mat));
+    buildings.add(new THREE.Mesh(mergeGeometries(wallGeos[k]), mat));
   }
   const roofSnow = roofTexture(city.seed + 31);
   roofSnow.repeat.set(1 / 12, 1 / 12);
@@ -522,7 +529,7 @@ export function buildWorld(city: City): WorldInfo {
     const uv = roofAll.getAttribute("uv") as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i), pos.getZ(i));
   }
-  group.add(new THREE.Mesh(roofAll, withCutaway(new THREE.MeshStandardMaterial({ map: roofSnow, vertexColors: true, roughness: 0.85 }))));
+  buildings.add(new THREE.Mesh(roofAll, withCutaway(new THREE.MeshStandardMaterial({ map: roofSnow, vertexColors: true, roughness: 0.85 }))));
   if (rockGeos.length) group.add(new THREE.Mesh(mergeGeometries(rockGeos), new THREE.MeshStandardMaterial({ color: 0x6a6e76, flatShading: true, roughness: 1 })));
 
   const shopTex = storefronts(city.seed + 21);
@@ -539,8 +546,8 @@ export function buildWorld(city: City): WorldInfo {
       .replace("#include <common>", "#include <common>\nvarying float vLit;")
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vLit;");
   })(shopMat.onBeforeCompile);
-  if (shopGeos.length) group.add(new THREE.Mesh(mergeGeometries(shopGeos), shopMat));
-  if (awningGeos.length) group.add(new THREE.Mesh(mergeGeometries(awningGeos), withCutaway(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }))));
+  if (shopGeos.length) buildings.add(new THREE.Mesh(mergeGeometries(shopGeos), shopMat));
+  if (awningGeos.length) buildings.add(new THREE.Mesh(mergeGeometries(awningGeos), withCutaway(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }))));
 
   // Neon signs. A few flicker: aPhase > 0 picks their rhythm.
   const signTime = { value: 0 };
@@ -564,15 +571,15 @@ export function buildWorld(city: City): WorldInfo {
   gl_FragColor.rgb *= 1.6;`,
       );
   })(signMat.onBeforeCompile);
-  if (signGeos.length) group.add(new THREE.Mesh(mergeGeometries(signGeos), signMat));
+  if (signGeos.length) buildings.add(new THREE.Mesh(mergeGeometries(signGeos), signMat));
 
   if (skylights.length) {
     const skyMat = withCutaway(new THREE.MeshBasicMaterial({ color: 0x6a5638 }));
-    group.add(new THREE.Mesh(mergeGeometries(skylights), skyMat));
+    buildings.add(new THREE.Mesh(mergeGeometries(skylights), skyMat));
   }
   const acMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), withCutaway(new THREE.MeshStandardMaterial({ color: 0x555b66, roughness: 0.45, metalness: 0.6 })), acUnits.length);
   acUnits.forEach((mm, i) => acMesh.setMatrixAt(i, mm));
-  group.add(acMesh);
+  buildings.add(acMesh);
   if (tanks.length) {
     const tankGeo = mergeGeometries([
       new THREE.CylinderGeometry(1.8, 1.8, 3.2, 12).translate(0, 0, 0),
@@ -584,7 +591,7 @@ export function buildWorld(city: City): WorldInfo {
     ]);
     const tankMesh = new THREE.InstancedMesh(tankGeo, withCutaway(new THREE.MeshStandardMaterial({ color: 0x6b4c36, roughness: 0.9 })), tanks.length);
     tanks.forEach((mm, i) => tankMesh.setMatrixAt(i, mm));
-    group.add(tankMesh);
+    buildings.add(tankMesh);
   }
 
   // Red lights on the tallest towers and cranes blink together (added below).
@@ -770,7 +777,7 @@ export function buildWorld(city: City): WorldInfo {
   }
   const beaconMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 8, 6), beaconMat, beacons.length);
   beacons.forEach((p, i) => beaconMesh.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)));
-  group.add(beaconMesh);
+  buildings.add(beaconMesh);
 
   // The city goes on past the map edge: a ring of lit towers in the haze.
   const far: THREE.BufferGeometry[] = [];
@@ -808,6 +815,8 @@ export function buildWorld(city: City): WorldInfo {
 
   return {
     group,
+    buildings,
+    lots: parts.filter((b) => b.district !== "ravine"),
     chimneys,
     vents,
     walks,

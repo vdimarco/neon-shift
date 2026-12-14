@@ -7,6 +7,7 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { City } from "../city/city";
 import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
+import { loadCityModels } from "./models";
 import { Life, Particles } from "./life";
 import { radial } from "./textures";
 import { WorldInfo, buildWorld, cutaway } from "./world";
@@ -116,6 +117,7 @@ export class Renderer {
 
     this.world = buildWorld(city);
     this.scene.add(this.world.group);
+    loadCityModels(city, this.world);
     this.life = new Life(this.world, city.seed + 5, mobile ? 0.6 : 1);
     this.scene.add(this.life.group);
 

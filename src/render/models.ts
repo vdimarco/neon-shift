@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { City, District } from "../city/city";
-import { SHOP_NAMES, painter, signAtlas, storefronts, useArt } from "./textures";
+import { SHOP_NAMES, painter, signAtlas, storefronts, useArt } from "./texcache";
 import { WorldInfo, visualHeight, withCutaway } from "./world";
 
 /**
@@ -126,16 +126,24 @@ export function loadGltf(url: string, done: (scene: THREE.Object3D | null) => vo
   );
 }
 
+const loads = new Map<string, Promise<Unit | null>>();
+/** Each model file is loaded once and shared by every chunk of the city. */
 function load(file: string, windows?: { file: string; seed: number }): Promise<Unit | null> {
-  return new Promise((resolve) => {
+  const known = loads.get(file);
+  if (known) return known;
+  const p = new Promise<Unit | null>((resolve) => {
     loadGltf(`${import.meta.env.BASE_URL}models/${file}`, (scene) => resolve(scene ? toUnit(scene, windows) : null));
   });
+  loads.set(file, p);
+  return p;
 }
 
 function instanced(unit: Unit, mats: THREE.Matrix4[], group: THREE.Group) {
   if (!mats.length) return;
   for (const part of unit.parts) {
     const mesh = new THREE.InstancedMesh(part.geo, part.mat, mats.length);
+    // The geometry and material are shared with other chunks: never dispose them with one.
+    mesh.userData.shared = true;
     mats.forEach((m, i) => mesh.setMatrixAt(i, m));
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
@@ -145,7 +153,7 @@ function instanced(unit: Unit, mats: THREE.Matrix4[], group: THREE.Group) {
 
 export function loadCityModels(city: City, world: WorldInfo): void {
   if (typeof document === "undefined") return;
-  const rnd = painter(city.seed * 13 + 9);
+  const rnd = painter((city.seed * 13 + 9 + city.i0 * 7919 + city.j0 * 104729) >>> 0);
   const kinds = Object.keys(BUILDINGS) as BuildingKind[];
   void Promise.all(kinds.map((k, i) => load(BUILDINGS[k].file, { file: BUILDINGS[k].file.replace(".glb", "-lit.png"), seed: 1 + i * 3.7 }))).then((units) => {
     const got = new Map<BuildingKind, Unit>();

@@ -1,4 +1,4 @@
-import { City, roadCenter } from "../city/city";
+import { City, crossStreets, windowOrigin } from "../city/city";
 import { dist } from "../core/math";
 import { Game, NIGHTS } from "../sim/game";
 
@@ -22,23 +22,26 @@ export class Hud {
     return this.mini.width / this.city.size;
   }
 
+  /** The window the minimap base was drawn for; the city has no edge, so it moves. */
+  private baseAt = "";
+
   private drawMiniBase() {
     const c = this.miniBase;
     c.width = c.height = this.mini.width;
     const ctx = c.getContext("2d")!;
     const s = this.miniScale();
+    const o = windowOrigin(this.city);
+    this.baseAt = `${this.city.i0},${this.city.j0}`;
     ctx.fillStyle = "#0e1320";
     ctx.fillRect(0, 0, c.width, c.height);
     for (const b of this.city.blocks) {
-      ctx.fillStyle = b.district === "ravine" ? "#20372b" : b.district === "downtown" ? "#2c3446" : "#262a33";
-      ctx.fillRect(b.rect.minX * s, b.rect.minZ * s, (b.rect.maxX - b.rect.minX) * s, (b.rect.maxZ - b.rect.minZ) * s);
+      ctx.fillStyle = b.district === "ravine" ? "#20372b" : b.district === "downtown" ? "#2c3446" : b.district === "port" ? "#2a2c2e" : "#262a33";
+      ctx.fillRect((b.rect.minX - o.x) * s, (b.rect.minZ - o.z) * s, (b.rect.maxX - b.rect.minX) * s, (b.rect.maxZ - b.rect.minZ) * s);
       if (b.alley) {
         ctx.fillStyle = "#3d4250";
-        ctx.fillRect(b.alley.minX * s, b.alley.minZ * s, (b.alley.maxX - b.alley.minX) * s, (b.alley.maxZ - b.alley.minZ) * s);
+        ctx.fillRect((b.alley.minX - o.x) * s, (b.alley.minZ - o.z) * s, (b.alley.maxX - b.alley.minX) * s, (b.alley.maxZ - b.alley.minZ) * s);
       }
     }
-    ctx.fillStyle = "#16314f";
-    ctx.fillRect(0, c.height - 3, c.width, 3);
   }
 
   toast(text: string) {
@@ -102,9 +105,13 @@ export class Hud {
   }
 
   private drawMini(game: Game) {
+    if (this.baseAt !== `${this.city.i0},${this.city.j0}`) this.drawMiniBase();
     const ctx = this.mini.getContext("2d")!;
     const s = this.miniScale();
+    const o = windowOrigin(this.city);
     ctx.drawImage(this.miniBase, 0, 0);
+    ctx.save();
+    ctx.translate(-o.x * s, -o.z * s);
     const dot = (x: number, z: number, r: number, color: string) => {
       ctx.fillStyle = color;
       ctx.beginPath();
@@ -139,6 +146,7 @@ export class Hud {
     ctx.closePath();
     ctx.fill();
     ctx.restore();
+    ctx.restore();
   }
 
   showBriefing(game: Game, onPick: (id: string) => void) {
@@ -163,23 +171,7 @@ export class Hud {
   }
 
   private nearStreet(x: number, z: number): string {
-    let bi = 0;
-    let bj = 0;
-    let bd = Infinity;
-    let bdz = Infinity;
-    for (let i = 0; i <= this.city.n; i++) {
-      const d = Math.abs(roadCenter(this.city, i) - x);
-      if (d < bd) {
-        bd = d;
-        bi = i;
-      }
-      const dz = Math.abs(roadCenter(this.city, i) - z);
-      if (dz < bdz) {
-        bdz = dz;
-        bj = i;
-      }
-    }
-    return `${this.city.streetsNS[bi]} and ${this.city.streetsEW[bj]}`;
+    return crossStreets(this.city, { x, z });
   }
 
   hideBriefing() {

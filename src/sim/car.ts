@@ -1,4 +1,4 @@
-import { City, inBounds } from "../city/city";
+import type { City } from "../city/city";
 import { Rect, Vec2, clamp, dirOf, dot } from "../core/math";
 
 export interface CarSpec {
@@ -138,14 +138,6 @@ export function collide(car: CarState, radius: number, city: City, extra: readon
       // Remove the speed into the wall and scrape a little off the rest.
       car.vel = { x: (car.vel.x - into * nx) * 0.85, z: (car.vel.z - into * nz) * 0.85 };
     }
-  }
-  // City edge: the lake to the south and fences elsewhere.
-  if (!inBounds(city, car.pos)) {
-    const x = clamp(car.pos.x, 0, city.size);
-    const z = clamp(car.pos.z, 0, city.size);
-    impact = Math.max(impact, Math.hypot(car.vel.x, car.vel.z) * 0.5);
-    car.pos = { x, z };
-    car.vel = { x: car.vel.x * -0.3, z: car.vel.z * -0.3 };
   }
   if (impact > 8) car.damage = Math.min(100, car.damage + (impact - 8) * 1.6);
   return impact;

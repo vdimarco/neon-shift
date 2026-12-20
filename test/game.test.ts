@@ -61,3 +61,27 @@ describe("a full night", () => {
     }
   });
 });
+
+describe("endless city", () => {
+  it("keeps the city round the player however far they drive", () => {
+    const city = generateCity(77);
+    const game = new Game(city, newCampaign());
+    game.selectJob(game.jobs[0].id);
+    const dt = 1 / 60;
+    // Drive east along avenue 0 for 3 km, a step at a time.
+    for (let k = 0; k < 600; k++) {
+      game.player.pos = { x: game.player.pos.x + 5, z: city.spawn.z };
+      game.player.vel = { x: 0, z: 0 };
+      game.step(dt, { throttle: 0, steer: 0, handbrake: false, swap: false });
+    }
+    const step = city.blockSize + city.roadWidth;
+    const bi = Math.floor(game.player.pos.x / step);
+    expect(game.player.pos.x).toBeGreaterThan(2900);
+    expect(bi).toBeGreaterThanOrEqual(city.i0 + 2);
+    expect(bi).toBeLessThanOrEqual(city.i0 + city.n - 2);
+    // The streets round the player have traffic again.
+    const near = game.traffic.cars.filter((c) => dist(c.car.pos, game.player.pos) < step * 5);
+    expect(near.length).toBeGreaterThan(5);
+    expect(city.safehouses.length).toBeGreaterThan(4);
+  });
+});

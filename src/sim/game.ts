@@ -4,6 +4,7 @@ import {
   crossStreets,
   inAlley,
   jobsForNight,
+  moveWindow,
   lineOfSight,
   nearestNode,
   nodePos,
@@ -129,6 +130,10 @@ export class Game {
     this.rng = new Rng((city.seed + campaign.night * 101) >>> 0);
     this.fallback = new ScriptedDispatcher(city.seed + campaign.night);
     this.dispatcher = dispatcher ?? this.fallback;
+    // Every night starts at the same corner: put the city window round it first.
+    const step = city.blockSize + city.roadWidth;
+    const half = Math.floor(city.n / 2);
+    moveWindow(city, Math.floor(city.spawn.x / step) - half, Math.floor(city.spawn.z / step) - half);
     this.jobs = jobsForNight(city, campaign.night);
     this.player = newCar(city.spawn, Math.PI / 2);
     this.traffic = new Traffic(city, city.seed * 7 + campaign.night * 13, TRAFFIC_COUNT, city.spawn);
@@ -179,6 +184,7 @@ export class Game {
 
     const res = stepCar(this.player, input, PLAYER_CAR, dt, this.city, this.obstacles());
     if (res.impact > 7) this.events.push({ type: "crash", speed: res.impact });
+    this.followPlayer();
 
     switch (this.phase) {
       case "drive":
@@ -328,6 +334,23 @@ export class Game {
     this.runDispatch(dt);
   }
 
+  /**
+   * The city has no edge. When the player gets two blocks off the middle of
+   * the window, slide the window so they are back in the middle; traffic far
+   * behind is moved to streets around them.
+   */
+  private followPlayer() {
+    const step = this.city.blockSize + this.city.roadWidth;
+    const half = Math.floor(this.city.n / 2);
+    const bi = Math.floor(this.player.pos.x / step);
+    const bj = Math.floor(this.player.pos.z / step);
+    const ci = this.city.i0 + half;
+    const cj = this.city.j0 + half;
+    if (Math.abs(bi - ci) < 2 && Math.abs(bj - cj) < 2) return;
+    moveWindow(this.city, bi - half, bj - half);
+    this.traffic.recycle(this.player.pos);
+  }
+
   private nodeKey(p: Vec2): string {
     const nd = nearestNode(this.city, p);
     return `${nd.i},${nd.j}`;
@@ -459,7 +482,7 @@ export class Game {
       case "heli": {
         if (this.heli) return false;
         const from = this.lastSeen ?? this.player.pos;
-        this.heli = { pos: { x: from.x, z: Math.max(0, from.z - 150) }, until: this.time + 40 };
+        this.heli = { pos: { x: from.x, z: from.z - 150 }, until: this.time + 40 };
         return true;
       }
       case "search": {
@@ -484,8 +507,8 @@ export class Game {
     // Spawn on a road node out of the player's sight, not too far away.
     let best: Vec2 | null = null;
     let bestD = Infinity;
-    for (let i = 0; i <= this.city.n; i++) {
-      for (let j = 0; j <= this.city.n; j++) {
+    for (let i = this.city.i0; i <= this.city.i0 + this.city.n; i++) {
+      for (let j = this.city.j0; j <= this.city.j0 + this.city.n; j++) {
         const p = nodePos(this.city, { i, j });
         const d = dist(p, this.player.pos);
         if (d < 110) continue;
@@ -497,7 +520,7 @@ export class Game {
         }
       }
     }
-    const pos = best ?? { x: roadCenter(this.city, 0), z: roadCenter(this.city, 0) };
+    const pos = best ?? { x: roadCenter(this.city, this.city.i0), z: roadCenter(this.city, this.city.j0) };
     const car = newCar(pos, angleTo(pos, toward));
     const driver = new Driver();
     driver.cruise = 28 + this.heat;
@@ -564,7 +587,7 @@ export class Game {
           break;
         case "leave":
           u.leaveTimer += dt;
-          if (!u.driver.goal) u.driver.setGoal(nodePos(this.city, { i: 0, j: this.city.n }));
+          if (!u.driver.goal) u.driver.setGoal(nodePos(this.city, { i: this.city.i0, j: this.city.j0 + this.city.n }));
           break;
       }
       const input = u.driver.update(u.car, this.city, dt, u.mode === "pursue" ? 45 : 25, closed);

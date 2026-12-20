@@ -175,14 +175,15 @@ export class Life {
   private hats: THREE.InstancedMesh;
   private steam: Plumes;
   private smoke: Plumes;
-  private snow: Snow;
+  private snow: Snow | null = null;
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
   private one = new THREE.Vector3(1.2, 1.2, 1.2);
   private up = new THREE.Vector3(0, 1, 0);
 
-  constructor(world: WorldInfo, seed: number, density = 1) {
+  /** `withSnow`: the falling snow follows the camera, so only one Life in the scene carries it. */
+  constructor(world: Pick<WorldInfo, "walks" | "vents" | "chimneys">, seed: number, density = 1, withSnow = true) {
     const r = painter(seed);
     for (const w of world.walks) {
       const n = w.district === "downtown" ? 9 : w.district === "ravine" ? 3 : w.district === "port" ? 1 : 4 + Math.min(4, Math.floor(w.shops / 2));
@@ -231,20 +232,23 @@ export class Life {
 
     this.steam = new Plumes(world.vents, 0x6f7682, 1.4, 2.2, 3.5, 6);
     this.smoke = new Plumes(world.chimneys, 0x6f7682, 1.3, 3, 6, 5);
-    this.snow = new Snow(Math.round(4500 * density), 220, 110);
-    this.group.add(this.steam.p.points, this.smoke.p.points, this.snow.p.points);
+    this.group.add(this.steam.p.points, this.smoke.p.points);
+    if (withSnow) {
+      this.snow = new Snow(Math.round(4500 * density), 220, 110);
+      this.group.add(this.snow.p.points);
+    }
   }
 
   /** Point size scale: pixels per world unit at distance 1. */
   setScale(px: number) {
-    for (const p of [this.steam.p, this.smoke.p, this.snow.p]) p.mat.uniforms.uScale.value = px;
+    for (const p of [this.steam.p, this.smoke.p, this.snow?.p]) if (p) p.mat.uniforms.uScale.value = px;
   }
 
   update(dt: number, time: number, player: { x: number; z: number; speed: number }, focus: THREE.Vector3) {
     const wind = 1.6 + Math.sin(time * 0.15) * 1.2;
     this.steam.update(dt, wind * 0.6, 0.28);
     this.smoke.update(dt, wind, 0.35);
-    this.snow.update(dt, time, wind, focus);
+    this.snow?.update(dt, time, wind, focus);
 
     for (let i = 0; i < this.walkers.length; i++) {
       const w = this.walkers[i];

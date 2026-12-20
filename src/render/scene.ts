@@ -5,13 +5,17 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { City } from "../city/city";
+import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
 import { Life, Particles } from "./life";
 import { radial } from "./textures";
-import { WorldInfo, buildWorld, cutaway } from "./world";
+import { ROAD_TILE, WorldInfo, buildWorld, cutaway, makeRoad } from "./world";
+
+/** Blocks along each side of one drawn chunk, and how many chunks round the car stay drawn. */
+const CHUNK = 4;
+const CHUNK_RADIUS = 1;
 
 const TRAFFIC_LOOK: Record<string, CarLook> = { sedan: "sedan", taxi: "taxi", van: "van", plow: "plow" };
 
@@ -108,7 +112,6 @@ export class Renderer {
   readonly camera: THREE.PerspectiveCamera;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
-  private world: WorldInfo;
   private life: Life;
   private player: CarMesh;
   private playerAlt: CarMesh;
@@ -125,6 +128,57 @@ export class Renderer {
   private camPos = new THREE.Vector3();
   private camYaw = 0;
   private sky: THREE.Mesh;
+  private simCity!: City;
+  private road!: THREE.Mesh;
+  /** Loaded chunks of the endless city, by chunk grid key. */
+  private chunks = new Map<string, { group: THREE.Group; world: WorldInfo; life: Life }>();
+  private pointScale = 400;
+
+  /**
+   * Keep the chunks around (x, z) drawn: build missing ones nearest first, at
+   * most `budget` of them now, and drop chunks that fell far behind.
+   */
+  private streamChunks(x: number, z: number, budget: number) {
+    const c = this.simCity;
+    const span = CHUNK * (c.blockSize + c.roadWidth);
+    const ci = Math.floor(x / span);
+    const cj = Math.floor(z / span);
+    const want: Array<{ i: number; j: number; d: number }> = [];
+    for (let di = -CHUNK_RADIUS; di <= CHUNK_RADIUS; di++) {
+      for (let dj = -CHUNK_RADIUS; dj <= CHUNK_RADIUS; dj++) {
+        const i = ci + di;
+        const j = cj + dj;
+        if (this.chunks.has(`${i},${j}`)) continue;
+        want.push({ i, j, d: Math.hypot((i + 0.5) * span - x, (j + 0.5) * span - z) });
+      }
+    }
+    want.sort((a, b) => a.d - b.d);
+    for (const w of want.slice(0, budget)) {
+      const piece = generateCity(c.seed, { n: CHUNK, i0: w.i * CHUNK, j0: w.j * CHUNK, blockSize: c.blockSize, roadWidth: c.roadWidth });
+      const world = buildWorld(piece);
+      loadCityModels(piece, world);
+      const life = new Life(world, (c.seed * 13 + w.i * 7919 + w.j * 104729) >>> 0, this.mobile ? 0.6 : 1, false);
+      life.setScale(this.pointScale);
+      const group = new THREE.Group();
+      group.add(world.group, life.group);
+      this.scene.add(group);
+      this.chunks.set(`${w.i},${w.j}`, { group, world, life });
+    }
+    for (const [key, ch] of this.chunks) {
+      const [i, j] = key.split(",").map(Number);
+      if (Math.abs(i - ci) <= CHUNK_RADIUS + 1 && Math.abs(j - cj) <= CHUNK_RADIUS + 1) continue;
+      this.scene.remove(ch.group);
+      ch.group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh && !(o as THREE.Points).isPoints) return;
+        if (o.userData.shared) return;
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mt of mats) mt?.dispose();
+      });
+      this.chunks.delete(key);
+    }
+  }
   private reflector: Reflector;
   private lampLights: THREE.PointLight[] = [];
 
@@ -134,7 +188,7 @@ export class Renderer {
    * strongest in puddles and at low angles, rippled by the asphalt texture.
    */
   private wetRoad(mobile: boolean): Reflector {
-    const road = this.world.road;
+    const road = this.road;
     const geo = road.geometry as THREE.PlaneGeometry;
     const scale = mobile ? 0.35 : 0.5;
     const r = new Reflector(geo, {
@@ -243,8 +297,9 @@ export class Renderer {
     this.scene.environment = nightEnvironment(this.renderer);
     this.scene.environmentIntensity = 0.6;
 
-    this.world = buildWorld(city);
-    this.scene.add(this.world.group);
+    this.simCity = city;
+    this.road = makeRoad(city.seed);
+    this.scene.add(this.road);
     this.reflector = this.wetRoad(mobile);
     // Real sodium lights at the lamps nearest the car, so the wet road shows their shine.
     for (let i = 0; i < 4; i++) {
@@ -252,9 +307,10 @@ export class Renderer {
       this.lampLights.push(l);
       this.scene.add(l);
     }
-    loadCityModels(city, this.world);
-    this.life = new Life(this.world, city.seed + 5, mobile ? 0.6 : 1);
+    // The falling snow follows the camera; walkers and steam come with each chunk.
+    this.life = new Life({ walks: [], vents: [], chimneys: [] }, city.seed + 5, mobile ? 0.6 : 1, true);
     this.scene.add(this.life.group);
+    this.streamChunks(city.spawn.x, city.spawn.z, Infinity);
 
     loadCarModels();
     this.player = makeCar("player");
@@ -266,9 +322,9 @@ export class Renderer {
 
     this.jobMarker = this.makeBeacon(0xffb020);
     this.scene.add(this.jobMarker);
-    for (const s of city.safehouses) {
+    // Safehouse beacons: a pool that moves to the safehouses nearest the car.
+    for (let k = 0; k < 12; k++) {
       const m = this.makeBeacon(0x3ee07a);
-      m.position.set(s.x, 0, s.z);
       this.safeMarkers.push(m);
       this.scene.add(m);
     }
@@ -461,7 +517,9 @@ export class Renderer {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const px = (h * this.renderer.getPixelRatio()) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    this.pointScale = px;
     this.life.setScale(px);
+    for (const ch of this.chunks.values()) ch.life.setScale(px);
     this.spray.mat.uniforms.uScale.value = px;
     this.sparks.mat.uniforms.uScale.value = px;
   }
@@ -575,8 +633,11 @@ export class Renderer {
     if (game.job) this.jobMarker.position.set(game.job.pos.x, 0, game.job.pos.z);
     const pulse = 1 + Math.sin(this.time * 4) * 0.08;
     this.jobMarker.children[0].scale.set(pulse, pulse, pulse);
-    for (const m of this.safeMarkers) {
-      m.visible = game.phase === "escape";
+    const safes = [...this.simCity.safehouses].sort((a, b) => Math.hypot(a.x - p.pos.x, a.z - p.pos.z) - Math.hypot(b.x - p.pos.x, b.z - p.pos.z));
+    for (const [k, m] of this.safeMarkers.entries()) {
+      const sh = safes[k];
+      if (sh) m.position.set(sh.x, 0, sh.z);
+      m.visible = game.phase === "escape" && !!sh;
       const open = game.heat === 0;
       (m.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.opacity = open ? 0.95 : 0.25;
       (m.children[1] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.opacity = open ? 0.22 : 0.04;
@@ -651,7 +712,8 @@ export class Renderer {
     }
 
     // Move the real lamp lights to the four lamps nearest the car.
-    const near = this.world.lamps
+    const near = [...this.chunks.values()]
+      .flatMap((ch) => ch.world.lamps)
       .map((l) => ({ l, d: (l.x - p.pos.x) ** 2 + (l.z - p.pos.z) ** 2 }))
       .sort((a, b) => a.d - b.d);
     this.lampLights.forEach((light, i) => {
@@ -664,7 +726,15 @@ export class Renderer {
     cutaway.uFocus.value.set(p.pos.x, 0, p.pos.z);
     cutaway.uCam.value.copy(this.camPos);
 
-    this.world.update(this.time);
+    // The endless city: keep the chunks around the car drawn, one new one a frame.
+    this.streamChunks(p.pos.x, p.pos.z, 1);
+    const tile = ROAD_TILE;
+    this.road.position.set(Math.round(p.pos.x / tile) * tile, 0, Math.round(p.pos.z / tile) * tile);
+    this.reflector.position.copy(this.road.position);
+    for (const ch of this.chunks.values()) {
+      ch.world.update(this.time);
+      ch.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed }, this.camTarget);
+    }
     this.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed }, this.camTarget);
 
     this.effects(game, dt);

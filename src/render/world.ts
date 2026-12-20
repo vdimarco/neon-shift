@@ -628,9 +628,10 @@ export function buildWorld(city: City): WorldInfo {
   lampMat.toneMapped = false;
   const lamps = new THREE.InstancedMesh(lampGeo, lampMat, lights.length);
   const poolMat = new THREE.MeshBasicMaterial({
-    map: radial("rgba(255,150,60,0.24)", "rgba(255,130,40,0)"),
+    // Normal blending tints the ground sodium orange. Added light stacked up where
+    // the pools of a crossing overlap and turned snowy sidewalks into a white glare.
+    map: radial("rgba(255,140,55,0.32)", "rgba(255,130,40,0)"),
     transparent: true,
-    blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
   const pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2), poolMat, lights.length);

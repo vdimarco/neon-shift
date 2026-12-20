@@ -138,7 +138,7 @@ export class Renderer {
     this.playerAlt = makeCar("alt");
     this.playerAlt.group.visible = false;
     this.scene.add(this.player.group, this.playerAlt.group);
-    this.headlight = new THREE.SpotLight(0xfff1d0, 28, 40, 0.5, 0.8, 1.6);
+    this.headlight = new THREE.SpotLight(0xfff1d0, 24, 40, 0.34, 0.8, 1.6);
     this.scene.add(this.headlight, this.headlight.target);
 
     this.jobMarker = this.makeBeacon(0xffb020);

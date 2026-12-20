@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { City, District } from "../city/city";
-import { painter } from "./textures";
+import { SHOP_NAMES, painter, signAtlas, storefronts, useArt } from "./textures";
 import { WorldInfo, visualHeight, withCutaway } from "./world";
 
 /**
@@ -39,7 +39,7 @@ interface Unit {
   aspect: THREE.Vector3;
 }
 
-function toUnit(scene: THREE.Object3D): Unit {
+function toUnit(scene: THREE.Object3D, windows?: { file: string; seed: number }): Unit {
   scene.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(scene);
   const size = box.getSize(new THREE.Vector3());
@@ -62,9 +62,57 @@ function toUnit(scene: THREE.Object3D): Unit {
   const parts = [...byMat].map(([mat, geos]) => {
     const sm = mat as THREE.MeshStandardMaterial;
     if (sm.roughness !== undefined) sm.roughness = Math.max(0.6, sm.roughness);
-    return { geo: geos.length > 1 ? mergeGeometries(geos)! : geos[0], mat: withCutaway(mat) };
+    return { geo: geos.length > 1 ? mergeGeometries(geos)! : geos[0], mat: windows ? withWindowGlow(withCutaway(mat), windows.file, windows.seed) : withCutaway(mat) };
   });
   return { parts, aspect: new THREE.Vector3(size.x / size.y, 1, size.z / size.y) };
+}
+
+/**
+ * Light some of a building model's windows from inside. scripts/window_masks.py
+ * finds the grey glass in the model's texture and writes a mask of lit panes
+ * (public/models/<name>-lit.png). The shader keeps it off roofs and switches
+ * groups of windows off by a hash of where they stand, so copies of one model
+ * do not all show the same lit windows.
+ */
+function withWindowGlow<T extends THREE.Material>(mat: T, file: string, seed: number): T {
+  const map = new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}models/${file}`);
+  map.flipY = false;
+  map.colorSpace = THREE.SRGBColorSpace;
+  const prev = mat.onBeforeCompile.bind(mat);
+  mat.onBeforeCompile = (shader, r) => {
+    prev(shader, r);
+    shader.uniforms.uWinSeed = { value: seed };
+    shader.uniforms.uWinMap = { value: map };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWinPos;\nvarying vec3 vWinN;")
+      .replace(
+        "#include <project_vertex>",
+        `#include <project_vertex>
+#ifdef USE_INSTANCING
+  mat4 winM = modelMatrix * instanceMatrix;
+#else
+  mat4 winM = modelMatrix;
+#endif
+  vWinPos = (winM * vec4(transformed, 1.0)).xyz;
+  vWinN = normalize(mat3(winM) * objectNormal);`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWinPos;\nvarying vec3 vWinN;\nuniform float uWinSeed;\nuniform sampler2D uWinMap;")
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+#ifdef USE_MAP
+  {
+    vec3 lit = texture2D(uWinMap, vMapUv).rgb;
+    float wall = 1.0 - smoothstep(0.45, 0.75, abs(normalize(vWinN).y));
+    vec3 cell = floor(vWinPos / vec3(5.0, 3.1, 5.0));
+    float h = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719)) + uWinSeed) * 43758.5453);
+    totalEmissiveRadiance += lit * 1.4 * wall * step(0.3, h) * step(1.0, vWinPos.y);
+  }
+#endif`,
+      );
+  };
+  return mat;
 }
 
 /**
@@ -78,9 +126,9 @@ export function loadGltf(url: string, done: (scene: THREE.Object3D | null) => vo
   );
 }
 
-function load(file: string): Promise<Unit | null> {
+function load(file: string, windows?: { file: string; seed: number }): Promise<Unit | null> {
   return new Promise((resolve) => {
-    loadGltf(`${import.meta.env.BASE_URL}models/${file}`, (scene) => resolve(scene ? toUnit(scene) : null));
+    loadGltf(`${import.meta.env.BASE_URL}models/${file}`, (scene) => resolve(scene ? toUnit(scene, windows) : null));
   });
 }
 
@@ -99,13 +147,21 @@ export function loadCityModels(city: City, world: WorldInfo): void {
   if (typeof document === "undefined") return;
   const rnd = painter(city.seed * 13 + 9);
   const kinds = Object.keys(BUILDINGS) as BuildingKind[];
-  void Promise.all(kinds.map((k) => load(BUILDINGS[k].file))).then((units) => {
+  void Promise.all(kinds.map((k, i) => load(BUILDINGS[k].file, { file: BUILDINGS[k].file.replace(".glb", "-lit.png"), seed: 1 + i * 3.7 }))).then((units) => {
     const got = new Map<BuildingKind, Unit>();
     units.forEach((u, i) => u && got.set(kinds[i], u));
     // Swap only when every district has a model, so the city never looks half done.
     const districts: District[] = ["downtown", "residential", "port"];
     if (!districts.every((d) => kinds.some((k) => got.has(k) && BUILDINGS[k].districts.includes(d)))) return;
     const mats = new Map<BuildingKind, THREE.Matrix4[]>();
+    // Street level: lit shop windows under a sign on shops, so the ground floor reads
+    // at the low camera. Built as flat panels just in front of each model's face.
+    const shopGeos: THREE.BufferGeometry[] = [];
+    const signGeos: THREE.BufferGeometry[] = [];
+    const panel = (cx: number, cz: number, yaw: number, out: number, y: number, w: number, h: number) =>
+      new THREE.PlaneGeometry(w, h)
+        .rotateY(yaw)
+        .translate(cx + Math.sin(yaw) * out, y, cz + Math.cos(yaw) * out);
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
     for (const lot of world.lots) {
@@ -140,8 +196,34 @@ export function loadCityModels(city: City, world: WorldInfo): void {
       const list = mats.get(kind) ?? [];
       list.push(m);
       mats.set(kind, list);
+      const shop = kind === "diner" || (lot.district === "downtown" && kind !== "garage" && rnd() < 0.6) || (lot.district === "residential" && rnd() < 0.3);
+      if (shop) {
+        const cx = (lot.rect.minX + lot.rect.maxX) / 2;
+        const cz = (lot.rect.minZ + lot.rect.maxZ) / 2;
+        const depth = turned ? w : d;
+        const sw = Math.min(front * 0.7, 9);
+        const win = panel(cx, cz, yaw, depth / 2 + 0.12, 1.45, sw, 2.1);
+        const v = Math.floor(rnd() * 4);
+        const uv = win.getAttribute("uv") as THREE.BufferAttribute;
+        for (let i = 0; i < uv.count; i++) uv.setX(i, (v + uv.getX(i)) / 4);
+        shopGeos.push(win);
+        const row = Math.floor(rnd() * SHOP_NAMES.length);
+        const sg = panel(cx, cz, yaw, depth / 2 + 0.2, 3.25, Math.min(sw, 6), Math.min(sw, 6) / 8);
+        const su = sg.getAttribute("uv") as THREE.BufferAttribute;
+        for (let i = 0; i < su.count; i++) su.setY(i, 1 - (row + 1 - su.getY(i)) / SHOP_NAMES.length);
+        signGeos.push(sg);
+      }
     }
     const group = new THREE.Group();
+    if (shopGeos.length) {
+      const st = storefronts(city.seed + 21);
+      useArt(st.map, "shops.jpg", st.glow);
+      const shopMat = withCutaway(new THREE.MeshStandardMaterial({ map: st.map, emissiveMap: st.glow, emissive: 0xffd9a8, emissiveIntensity: 0.9, roughness: 0.35, metalness: 0.1, polygonOffset: true, polygonOffsetFactor: -2 }));
+      group.add(new THREE.Mesh(mergeGeometries(shopGeos)!, shopMat));
+      const signMat = withCutaway(new THREE.MeshBasicMaterial({ map: signAtlas(), color: 0xd8d0c4, polygonOffset: true, polygonOffsetFactor: -3 }));
+      signMat.toneMapped = false;
+      group.add(new THREE.Mesh(mergeGeometries(signGeos)!, signMat));
+    }
     for (const [kind, list] of mats) instanced(got.get(kind)!, list, group);
     world.buildings.visible = false;
     world.group.add(group);

@@ -54,6 +54,40 @@ uniform float uRadius;`,
   return mat;
 }
 
+/**
+ * Worn road paint: value noise in world space thins the paint out in patches
+ * and along tyre tracks, so lines look years old, not freshly drawn.
+ */
+function worn<T extends THREE.Material>(mat: T): T {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vWearXZ;")
+      .replace("#include <project_vertex>", "#include <project_vertex>\nvWearXZ = (modelMatrix * vec4(transformed, 1.0)).xz;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec2 vWearXZ;
+float wearHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float wearNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(wearHash(i), wearHash(i + vec2(1, 0)), f.x), mix(wearHash(i + vec2(0, 1)), wearHash(i + vec2(1, 1)), f.x), f.y);
+}`,
+      )
+      .replace(
+        "#include <alphatest_fragment>",
+        `{
+    float n = wearNoise(vWearXZ * 1.7) * 0.6 + wearNoise(vWearXZ * 7.0) * 0.4;
+    float keep = smoothstep(0.28, 0.6, n);
+    diffuseColor.a *= keep;
+    diffuseColor.rgb *= 0.75 + 0.25 * wearNoise(vWearXZ * 23.0);
+  }
+#include <alphatest_fragment>`,
+      );
+  };
+  return mat;
+}
+
 /** Repeat a box's side UVs by metres, so windows keep their real size. */
 function wallBox(w: number, h: number, d: number, tile: [number, number], uOff: number, vOff: number): THREE.BufferGeometry {
   const geo = new THREE.BoxGeometry(w, h, d);
@@ -195,8 +229,21 @@ export function buildWorld(city: City): WorldInfo {
   if (alleys.length) group.add(new THREE.Mesh(mergeGeometries(alleys), new THREE.MeshStandardMaterial({ color: 0x26282e, roughness: 0.8 })));
 
   // Snowbanks ploughed against the curbs, with gaps at corners and alleys.
-  const bankGeo = new THREE.SphereGeometry(1, 12, 6);
-  bankGeo.scale(1, 0.22, 1);
+  // A lumpy heap, not a smooth pill: push each vertex in or out a little.
+  const bankGeo = new THREE.SphereGeometry(1, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+  {
+    const lump = painter(city.seed + 78);
+    const pos = bankGeo.getAttribute("position") as THREE.BufferAttribute;
+    const seen = new Map<string, number>();
+    for (let i = 0; i < pos.count; i++) {
+      const key = `${pos.getX(i).toFixed(3)},${pos.getY(i).toFixed(3)},${pos.getZ(i).toFixed(3)}`;
+      const k = seen.get(key) ?? 0.8 + lump() * 0.4;
+      seen.set(key, k);
+      pos.setXYZ(i, pos.getX(i) * k, pos.getY(i) * (0.7 + (k - 0.8) * 1.2), pos.getZ(i) * k);
+    }
+    bankGeo.computeVertexNormals();
+  }
+  bankGeo.scale(1, 0.3, 1);
   const banks: THREE.Matrix4[] = [];
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -222,8 +269,15 @@ export function buildWorld(city: City): WorldInfo {
       }
     }
   }
-  const bankMesh = new THREE.InstancedMesh(bankGeo, new THREE.MeshStandardMaterial({ color: 0x8f949b, roughness: 0.9, flatShading: true }), banks.length);
-  banks.forEach((mm, i) => bankMesh.setMatrixAt(i, mm));
+  // Ploughed snow goes grey and brown with grit; each heap gets its own shade.
+  const bankMesh = new THREE.InstancedMesh(bankGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 }), banks.length);
+  const bankShade = new THREE.Color();
+  const bankRnd = painter(city.seed + 77);
+  banks.forEach((mm, i) => {
+    bankMesh.setMatrixAt(i, mm);
+    const g = 0.26 + bankRnd() * 0.14;
+    bankMesh.setColorAt(i, bankShade.setRGB(g * 1.02, g * 0.98, g * 0.95));
+  });
   group.add(bankMesh);
 
   // ---- Road paint: centre dashes, stop lines and crosswalks.
@@ -258,8 +312,8 @@ export function buildWorld(city: City): WorldInfo {
       }
     }
   }
-  group.add(new THREE.Mesh(mergeGeometries(paintY), new THREE.MeshStandardMaterial({ color: 0xc9a43a, roughness: 0.6, emissive: 0x2a2005 })));
-  group.add(new THREE.Mesh(mergeGeometries(paintW), new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.7, transparent: true, opacity: 0.75 })));
+  group.add(new THREE.Mesh(mergeGeometries(paintY), worn(new THREE.MeshStandardMaterial({ color: 0xa68a3a, roughness: 0.6, emissive: 0x1a1404, transparent: true }))));
+  group.add(new THREE.Mesh(mergeGeometries(paintW), worn(new THREE.MeshStandardMaterial({ color: 0x9a9ea6, roughness: 0.7, transparent: true, opacity: 0.7 }))));
 
   // ---- Buildings.
   const styles: Record<Exclude<District, "ravine">, ReturnType<typeof facade>> = {
@@ -607,7 +661,8 @@ export function buildWorld(city: City): WorldInfo {
     new THREE.CylinderGeometry(0.13, 0.18, 8, 6).translate(0, 4, 0),
     new THREE.BoxGeometry(2.6, 0.16, 0.16).translate(-1.2, 7.9, 0),
   ]);
-  const lampGeo = new THREE.BoxGeometry(0.9, 0.25, 0.5);
+  // A thin glowing lens under the arm; a flat bright box read as a sticker up close.
+  const lampGeo = new THREE.BoxGeometry(0.7, 0.08, 0.32).translate(0, -0.1, 0);
   // Each light: where the pole stands and which way its arm reaches (towards the road).
   const lights: Array<{ p: THREE.Vector3; yaw: number }> = [];
   const yawTo = (dx: number, dz: number) => Math.atan2(dz, -dx);
@@ -628,7 +683,7 @@ export function buildWorld(city: City): WorldInfo {
     }
   }
   const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshStandardMaterial({ color: 0x4a505b, roughness: 0.6, metalness: 0.4 }), lights.length);
-  const lampMat = new THREE.MeshBasicMaterial({ color: 0xffb060 });
+  const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffb060).multiplyScalar(1.6) });
   lampMat.toneMapped = false;
   const lamps = new THREE.InstancedMesh(lampGeo, lampMat, lights.length);
   const poolMat = new THREE.MeshBasicMaterial({

@@ -36,6 +36,40 @@ const GradeShader = {
     }`,
 };
 
+/**
+ * The night sky over a city: low cloud lit orange from below by the street
+ * lights, brightest at the horizon where it meets the haze, dark overhead.
+ */
+function skyDome(): THREE.Mesh {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: { uHorizon: { value: new THREE.Color(0x1c1a1d) }, uGlow: { value: new THREE.Color(0x3b2a20) }, uTop: { value: new THREE.Color(0x07080c) } },
+    vertexShader: `varying vec3 vDir;
+void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying vec3 vDir;
+uniform vec3 uHorizon; uniform vec3 uGlow; uniform vec3 uTop;
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+void main() {
+  float y = clamp(vDir.y, 0.0, 1.0);
+  vec2 p = vDir.xz / (vDir.y + 0.25) * 2.0;
+  float c = n(p) * 0.5 + n(p * 2.1) * 0.3 + n(p * 4.3) * 0.2;
+  vec3 col = mix(uGlow, uTop, smoothstep(0.0, 0.55, y));
+  col *= 0.7 + 0.6 * c;
+  col = mix(uHorizon, col, smoothstep(0.0, 0.12, y));
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
+}`,
+  });
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(290, 32, 16), mat);
+  dome.renderOrder = -2;
+  dome.frustumCulled = false;
+  return dome;
+}
+
 /** A dark night sky with a few bright panels, used to light reflections on paint and glass. */
 function nightEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   const env = new THREE.Scene();
@@ -90,6 +124,7 @@ export class Renderer {
   private camTarget = new THREE.Vector3();
   private camPos = new THREE.Vector3();
   private camYaw = 0;
+  private sky: THREE.Mesh;
   private reflector: Reflector;
   private lampLights: THREE.PointLight[] = [];
 
@@ -189,8 +224,10 @@ export class Renderer {
 
     // The chase camera sees down the street to the horizon: fade the far city into a
     // night haze the same colour as the sky, so there is no hard edge.
-    this.scene.background = new THREE.Color(0x141821);
-    this.scene.fog = new THREE.FogExp2(0x141821, 0.011);
+    this.scene.background = new THREE.Color(0x1c1a1d);
+    this.scene.fog = new THREE.FogExp2(0x1c1a1d, 0.011);
+    this.sky = skyDome();
+    this.scene.add(this.sky);
     this.camera = new THREE.PerspectiveCamera(46, 1, 1, 1500);
 
     // Cold moonlight from above, a warm bounce from the street lights below.
@@ -605,6 +642,7 @@ export class Renderer {
       this.camera.position.z += (Math.random() - 0.5) * a * 1.6;
     }
     this.camera.lookAt(this.camTarget);
+    this.sky.position.copy(this.camera.position);
     const fov = (this.view === "chase" ? 58 : 50) + Math.min(10, speed * 0.2);
     if (Math.abs(fov - this.camera.fov) > 0.05) {
       this.camera.fov = fov;

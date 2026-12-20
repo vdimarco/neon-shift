@@ -107,8 +107,8 @@ class Snow {
       this.p.pos[i * 3] = (r() - 0.5) * box;
       this.p.pos[i * 3 + 1] = r() * height;
       this.p.pos[i * 3 + 2] = (r() - 0.5) * box;
-      this.p.size[i] = 0.18 + r() * 0.32;
-      this.p.alpha[i] = 0.55 + r() * 0.45;
+      this.p.size[i] = 0.08 + r() * 0.16;
+      this.p.alpha[i] = 0.35 + r() * 0.4;
       this.speed[i] = 4 + r() * 4;
     }
   }

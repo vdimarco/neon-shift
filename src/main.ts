@@ -47,7 +47,7 @@ function newNight() {
   hud.hideEnd();
   hud.clearRadio();
   hud.showBriefing(game, pick);
-  (window as unknown as { __nightShift: unknown }).__nightShift = { game, city, campaign };
+  (window as unknown as { __nightShift: unknown }).__nightShift = { game, city, campaign, renderer };
 }
 
 function pick(id: string) {
@@ -114,6 +114,7 @@ function frame(now: number) {
   if (game.phase === "briefing") {
     for (const [i, key] of ["1", "2", "3"].entries()) if (input.tapped(key) && game.jobs[i]) pick(game.jobs[i].id);
   }
+  if (input.tapped("c")) hud.toast(renderer.toggleView() === "chase" ? "Chase camera" : "Top camera");
   if (input.tapped("m")) {
     audio.muted = !audio.muted;
     hud.toast(audio.muted ? "Sound off" : "Sound on");

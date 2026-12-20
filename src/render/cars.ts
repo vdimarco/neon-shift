@@ -191,8 +191,8 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
     g.add(h, t);
   }
   // Headlight beams on the road and a red glow behind.
-  g.add(decal(shared.beam, 9, 22, L / 2 + 11, 0xffffff, look === "player" || look === "alt" ? 0.85 : 0.55, true));
-  const tg = decal(shared.tailGlow, 3, 3.2, -L / 2 - 1.2, 0xffffff, 0.8);
+  g.add(decal(shared.beam, 9, 22, L / 2 + 11, 0xffffff, look === "player" || look === "alt" ? 0.18 : 0.15, true));
+  const tg = decal(shared.tailGlow, 2.4, 1.8, -L / 2 - 0.7, 0xffffff, 0.35);
   g.add(tg);
 
   const mesh: CarMesh = { group: g, tail, look };

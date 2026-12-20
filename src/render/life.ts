@@ -1,3 +1,4 @@
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import * as THREE from "three";
 import { Rect } from "../core/math";
 import { painter, puff } from "./textures";
@@ -203,7 +204,16 @@ export class Life {
       }
     }
     const n = this.walkers.length;
-    const body = new THREE.CapsuleGeometry(0.32, 0.85, 3, 8).translate(0, 0.95, 0);
+    // A person in a winter coat: legs, a coat that widens to the hem, and arms, so the
+    // shape reads as a person from the low camera, not as a pill.
+    const body = mergeGeometries([
+      new THREE.CylinderGeometry(0.085, 0.075, 0.8, 6).translate(-0.11, 0.4, 0),
+      new THREE.CylinderGeometry(0.085, 0.075, 0.8, 6).translate(0.11, 0.4, 0),
+      new THREE.CylinderGeometry(0.2, 0.29, 0.85, 8).translate(0, 1.15, 0),
+      new THREE.SphereGeometry(0.2, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).scale(1.05, 0.5, 0.9).translate(0, 1.57, 0),
+      new THREE.CylinderGeometry(0.065, 0.06, 0.7, 5).rotateZ(0.12).translate(-0.27, 1.17, 0),
+      new THREE.CylinderGeometry(0.065, 0.06, 0.7, 5).rotateZ(-0.12).translate(0.27, 1.17, 0),
+    ])!;
     this.bodies = new THREE.InstancedMesh(body, new THREE.MeshStandardMaterial({ roughness: 0.85 }), n);
     this.heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.22, 8, 6).translate(0, 1.78, 0), new THREE.MeshStandardMaterial({ roughness: 0.7 }), n);
     this.hats = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 1.86, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), n);
@@ -219,7 +229,7 @@ export class Life {
       this.group.add(im);
     }
 
-    this.steam = new Plumes(world.vents, 0xc8ced8, 1.6, 3.5, 4.5, 8);
+    this.steam = new Plumes(world.vents, 0x6f7682, 1.4, 2.2, 3.5, 6);
     this.smoke = new Plumes(world.chimneys, 0x6f7682, 1.3, 3, 6, 5);
     this.snow = new Snow(Math.round(4500 * density), 220, 110);
     this.group.add(this.steam.p.points, this.smoke.p.points, this.snow.p.points);
@@ -232,7 +242,7 @@ export class Life {
 
   update(dt: number, time: number, player: { x: number; z: number; speed: number }, focus: THREE.Vector3) {
     const wind = 1.6 + Math.sin(time * 0.15) * 1.2;
-    this.steam.update(dt, wind * 0.6, 0.5);
+    this.steam.update(dt, wind * 0.6, 0.28);
     this.smoke.update(dt, wind, 0.35);
     this.snow.update(dt, time, wind, focus);
 

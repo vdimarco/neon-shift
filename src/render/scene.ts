@@ -45,12 +45,13 @@ function nightEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
     m.lookAt(0, 0, 0);
     env.add(m);
   };
-  add(0x2a3a66, 0, 40, 0, 120, 120); // sky glow overhead
+  add(0x1c2540, 0, 40, 0, 120, 120); // sky glow overhead
   add(0xff9a40, 30, 8, 10, 14, 4); // street lights
   add(0xff9a40, -30, 8, -14, 14, 4);
   add(0xff3d6e, -24, 6, 26, 10, 3); // neon
   add(0x3d9bff, 26, 6, -26, 10, 3);
-  add(0xfff1d6, 0, 10, -36, 30, 6);
+  // No white panel: the wet road mirrored it as a white blob ahead of the low camera.
+  add(0x6a4a30, 0, 10, -36, 30, 6);
   const pm = new THREE.PMREMGenerator(renderer);
   const tex = pm.fromScene(env, 0.04).texture;
   pm.dispose();
@@ -87,6 +88,15 @@ export class Renderer {
   private heliCone: THREE.Mesh;
   private camTarget = new THREE.Vector3();
   private camPos = new THREE.Vector3();
+  private camYaw = 0;
+  private snapCam = false;
+  /** Which camera: "chase" behind the car (default) or "top", the high three-quarter view. */
+  view: "chase" | "top" = new URLSearchParams(location.search).get("cam") === "top" ? "top" : "chase";
+  toggleView() {
+    this.view = this.view === "chase" ? "top" : "chase";
+    this.snapCam = true;
+    return this.view;
+  }
   private lastFwd = 0;
   private time = 0;
 
@@ -98,8 +108,10 @@ export class Renderer {
     this.renderer.toneMappingExposure = 1.25;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-    this.scene.background = new THREE.Color(0x0b1222);
-    this.scene.fog = new THREE.FogExp2(0x12151c, 0.0065);
+    // The chase camera sees down the street to the horizon: fade the far city into a
+    // night haze the same colour as the sky, so there is no hard edge.
+    this.scene.background = new THREE.Color(0x141821);
+    this.scene.fog = new THREE.FogExp2(0x141821, 0.011);
     this.camera = new THREE.PerspectiveCamera(46, 1, 1, 1500);
 
     // Cold moonlight from above, a warm bounce from the street lights below.
@@ -126,7 +138,7 @@ export class Renderer {
     this.playerAlt = makeCar("alt");
     this.playerAlt.group.visible = false;
     this.scene.add(this.player.group, this.playerAlt.group);
-    this.headlight = new THREE.SpotLight(0xfff1d0, 260, 60, 0.6, 0.6, 1.5);
+    this.headlight = new THREE.SpotLight(0xfff1d0, 28, 40, 0.5, 0.8, 1.6);
     this.scene.add(this.headlight, this.headlight.target);
 
     this.jobMarker = this.makeBeacon(0xffb020);
@@ -164,7 +176,7 @@ export class Renderer {
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.35, 0.4, 0.92);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.25, 0.15, 1.05);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(GradeShader);
@@ -206,7 +218,8 @@ export class Renderer {
     this.level = Math.max(0, Math.min(2, level));
     this.grade.enabled = this.level >= 2;
     this.bloom.enabled = this.level >= 1;
-    this.bloom.strength = this.level >= 2 ? 0.6 : 0.45;
+    // Kept small: from behind the car a strong glow turned the headlights into one white blob.
+    this.bloom.strength = this.level >= 2 ? 0.28 : 0.22;
     const ratio = this.level >= 2 ? Math.min(window.devicePixelRatio, this.mobile ? 1.5 : 1.75) : this.level === 1 ? Math.min(window.devicePixelRatio, 1.25) : 1;
     if (Math.abs(this.renderer.getPixelRatio() - ratio) > 0.01) {
       this.renderer.setPixelRatio(ratio);
@@ -274,8 +287,8 @@ export class Renderer {
       for (let a = 0; a < 3; a++) this.spray.pos[i * 3 + a] += this.sprayVel[i * 3 + a] * dt;
       this.sprayVel[i * 3 + 1] -= 6 * dt;
       const t = this.sprayLife[i] / 0.8;
-      this.spray.alpha[i] = 0.55 * t;
-      this.spray.size[i] = 0.6 + (1 - t) * 1.6;
+      this.spray.alpha[i] = 0.2 * t;
+      this.spray.size[i] = 0.15 + (1 - t) * 0.4;
     }
     this.spray.flush();
     for (let i = 0; i < SPARKS; i++) {
@@ -457,20 +470,43 @@ export class Renderer {
       this.heliCone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), spot.clone().sub(top).normalize());
     }
 
-    // Camera: tilted three-quarter view from the south, looking ahead of the car.
-    const look = 0.45 + Math.min(1, speed / 30) * 0.35;
-    const target = new THREE.Vector3(p.pos.x + p.vel.x * look, 0, p.pos.z + p.vel.z * look);
-    // Phones held upright see less road across, so pull the camera up.
+    // Camera. "chase": low and behind the car, turning with it, so the street and the
+    // building fronts fill the picture instead of roof tops. "top": the older high view.
     const narrow = this.camera.aspect < 1 ? Math.min(1.7, Math.pow(1 / this.camera.aspect, 0.65)) : 1;
-    const height = (26 + speed * 0.42) * narrow;
-    const desired = new THREE.Vector3(target.x, height, target.z + height * 0.95);
     const k = 1 - Math.exp(-dt * 3.5);
-    if (this.camPos.lengthSq() === 0) {
+    let desired: THREE.Vector3;
+    let target: THREE.Vector3;
+    if (this.view === "chase") {
+      // Follow the way the car points; when it moves fast, lean towards where it goes.
+      let yaw = p.heading;
+      if (speed > 4) {
+        const vy = Math.atan2(p.vel.z, p.vel.x);
+        const d = Math.atan2(Math.sin(vy - yaw), Math.cos(vy - yaw));
+        if (Math.abs(d) < Math.PI / 2) yaw += d * 0.5;
+      }
+      const dy = Math.atan2(Math.sin(yaw - this.camYaw), Math.cos(yaw - this.camYaw));
+      this.camYaw += dy * (1 - Math.exp(-dt * 3));
+      const cx = Math.cos(this.camYaw);
+      const cz = Math.sin(this.camYaw);
+      const back = (13 + speed * 0.22) * narrow;
+      const up = (7.5 + speed * 0.1) * Math.sqrt(narrow);
+      const ahead = 7 + speed * 0.35;
+      target = new THREE.Vector3(p.pos.x + cx * ahead, 1.2, p.pos.z + cz * ahead);
+      desired = new THREE.Vector3(p.pos.x - cx * back, up, p.pos.z - cz * back);
+    } else {
+      const look = 0.45 + Math.min(1, speed / 30) * 0.35;
+      target = new THREE.Vector3(p.pos.x + p.vel.x * look, 0, p.pos.z + p.vel.z * look);
+      const height = (26 + speed * 0.42) * narrow;
+      desired = new THREE.Vector3(target.x, height, target.z + height * 0.95);
+    }
+    if (this.camPos.lengthSq() === 0 || this.snapCam) {
+      this.camYaw = p.heading;
       this.camPos.copy(desired);
       this.camTarget.copy(target);
+      this.snapCam = false;
     }
-    this.camPos.lerp(desired, k);
-    this.camTarget.lerp(target, k);
+    this.camPos.lerp(desired, this.view === "chase" ? 1 - Math.exp(-dt * 6) : k);
+    this.camTarget.lerp(target, this.view === "chase" ? 1 - Math.exp(-dt * 8) : k);
     this.camera.position.copy(this.camPos);
     if (this.shake > 0) {
       const a = this.shake * this.shake;
@@ -478,9 +514,10 @@ export class Renderer {
       this.camera.position.z += (Math.random() - 0.5) * a * 1.6;
     }
     this.camera.lookAt(this.camTarget);
-    const fov = 50 + Math.min(8, speed * 0.2);
+    const fov = (this.view === "chase" ? 58 : 50) + Math.min(10, speed * 0.2);
     if (Math.abs(fov - this.camera.fov) > 0.05) {
       this.camera.fov = fov;
+      this.camera.far = this.view === "chase" ? 320 : 1500;
       this.camera.updateProjectionMatrix();
     }
 

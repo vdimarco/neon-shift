@@ -133,7 +133,7 @@ export function buildWorld(city: City): WorldInfo {
   asp.rough.repeat.copy(asp.map.repeat);
   const road = new THREE.Mesh(
     new THREE.PlaneGeometry(S, S),
-    new THREE.MeshStandardMaterial({ map: asp.map, roughnessMap: asp.rough, roughness: 0.32, metalness: 0.35, color: 0xaab0bf, envMapIntensity: 1.6 }),
+    new THREE.MeshStandardMaterial({ map: asp.map, roughnessMap: asp.rough, roughness: 0.5, metalness: 0.25, color: 0xaab0bf, envMapIntensity: 1.1 }),
   );
   road.rotation.x = -Math.PI / 2;
   road.position.set(S / 2, 0, S / 2);
@@ -628,7 +628,7 @@ export function buildWorld(city: City): WorldInfo {
   lampMat.toneMapped = false;
   const lamps = new THREE.InstancedMesh(lampGeo, lampMat, lights.length);
   const poolMat = new THREE.MeshBasicMaterial({
-    map: radial("rgba(255,150,60,0.42)", "rgba(255,130,40,0)"),
+    map: radial("rgba(255,150,60,0.24)", "rgba(255,130,40,0)"),
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
@@ -659,7 +659,8 @@ export function buildWorld(city: City): WorldInfo {
     cones.setMatrixAt(k, m);
     glints.push({ x: arm.x, z: arm.z + 1, color: new THREE.Color(0xffb46e).multiplyScalar(0.7), w: 1.6, len: 10 });
   });
-  group.add(cones);
+  // The solid cone shapes read as props, not light, so they stay out of the scene.
+  void cones;
   group.add(poles, lamps, pools);
 
   // ---- Holiday lights strung across downtown streets.

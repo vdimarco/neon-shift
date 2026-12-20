@@ -103,6 +103,10 @@ export interface WorldInfo {
   buildings: THREE.Group;
   /** Lots to draw buildings on (long lots already split), without the ravine. */
   lots: Building[];
+  /** The asphalt plane, which mirrors the city when it is wet. */
+  road: THREE.Mesh;
+  /** Where each street lamp's head hangs, for the real lights near the car. */
+  lamps: THREE.Vector3[];
   /** Called each frame to flicker signs and blink lights. */
   update(time: number): void;
   chimneys: THREE.Vector3[];
@@ -646,6 +650,7 @@ export function buildWorld(city: City): WorldInfo {
   });
   const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(3.4, 7.7, 16, 1, true), coneMat, lights.length);
   const up = new THREE.Vector3(0, 1, 0);
+  const lampHeads: THREE.Vector3[] = [];
   lights.forEach(({ p, yaw }, k) => {
     // The pole's arm runs along local -x; turn it to face the road.
     q.setFromAxisAngle(up, yaw);
@@ -654,6 +659,7 @@ export function buildWorld(city: City): WorldInfo {
     const arm = new THREE.Vector3(-2.4, 7.75, 0).applyQuaternion(q).add(p);
     m.compose(arm, q, sc.set(1, 1, 1));
     lamps.setMatrixAt(k, m);
+    lampHeads.push(arm.clone());
     m.compose(new THREE.Vector3(arm.x, 0.32, arm.z), new THREE.Quaternion(), sc.set(1, 1, 1));
     pools.setMatrixAt(k, m);
     m.compose(new THREE.Vector3(arm.x, 3.85, arm.z), new THREE.Quaternion(), sc.set(1, 1, 1));
@@ -818,6 +824,8 @@ export function buildWorld(city: City): WorldInfo {
   return {
     group,
     buildings,
+    road,
+    lamps: lampHeads,
     lots: parts.filter((b) => b.district !== "ravine"),
     chimneys,
     vents,

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -89,6 +90,84 @@ export class Renderer {
   private camTarget = new THREE.Vector3();
   private camPos = new THREE.Vector3();
   private camYaw = 0;
+  private reflector: Reflector;
+  private lampLights: THREE.PointLight[] = [];
+
+  /**
+   * A mirror of the city under the road: a second view rendered from below the
+   * ground each frame. The road shader blends it in where the asphalt is wet,
+   * strongest in puddles and at low angles, rippled by the asphalt texture.
+   */
+  private wetRoad(mobile: boolean): Reflector {
+    const road = this.world.road;
+    const geo = road.geometry as THREE.PlaneGeometry;
+    const scale = mobile ? 0.35 : 0.5;
+    const r = new Reflector(geo, {
+      textureWidth: Math.round(window.innerWidth * scale),
+      textureHeight: Math.round(window.innerHeight * scale),
+      clipBias: 0.02,
+      multisample: 0,
+    });
+    r.position.copy(road.position);
+    r.rotation.copy(road.rotation);
+    const hide = r.material as THREE.ShaderMaterial;
+    hide.colorWrite = false;
+    hide.depthWrite = false;
+    r.renderOrder = -1;
+    const render = r.onBeforeRender.bind(r);
+    r.onBeforeRender = (...args) => {
+      if (!this.reflectOn) return;
+      // Falling snow and spray right in front of the camera mirror as big blurry blobs.
+      const hidden: THREE.Object3D[] = [];
+      this.scene.traverse((o) => {
+        if ((o as THREE.Points).isPoints && o.visible) hidden.push(o);
+      });
+      for (const o of hidden) o.visible = false;
+      road.visible = false;
+      render(...args);
+      road.visible = true;
+      for (const o of hidden) o.visible = true;
+    };
+    this.scene.add(r);
+    const mat = road.material as THREE.MeshStandardMaterial;
+    const uniforms = {
+      tReflect: { value: r.getRenderTarget().texture },
+      uReflMatrix: hide.uniforms.textureMatrix,
+      uReflOn: { value: 1 },
+    };
+    this.reflectUniform = uniforms.uReflOn;
+    const prev = mat.onBeforeCompile.bind(mat);
+    mat.onBeforeCompile = (shader, gl) => {
+      prev(shader, gl);
+      Object.assign(shader.uniforms, uniforms);
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nuniform mat4 uReflMatrix;\nvarying vec4 vReflUv;")
+        .replace("#include <project_vertex>", "#include <project_vertex>\nvReflUv = uReflMatrix * vec4(position, 1.0);");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform sampler2D tReflect;\nuniform float uReflOn;\nvarying vec4 vReflUv;")
+        .replace(
+          "#include <opaque_fragment>",
+          `if (uReflOn > 0.5) {
+    // Wet where the asphalt is smooth; puddles where it is smoothest.
+    float wet = smoothstep(0.75, 0.35, roughnessFactor);
+    float puddle = smoothstep(0.42, 0.22, roughnessFactor);
+    vec3 v = normalize(vViewPosition);
+    float fres = pow(1.0 - clamp(abs(dot(normalize(normal), v)), 0.0, 1.0), 4.0);
+    vec2 ripple = (diffuseColor.rg - 0.35) * mix(0.04, 0.008, puddle);
+    vec4 uv = vReflUv;
+    uv.xy += ripple * uv.w;
+    vec3 refl = texture2DProj(tReflect, uv).rgb;
+    float k = clamp(mix(0.06, 0.5, fres) * wet + puddle * 0.4, 0.0, 0.8);
+    outgoingLight = mix(outgoingLight, refl, k * 0.85) + refl * k * 0.25;
+  }
+#include <opaque_fragment>`,
+        );
+    };
+    mat.needsUpdate = true;
+    return r;
+  }
+  private reflectOn = true;
+  private reflectUniform: { value: number } = { value: 1 };
   private snapCam = false;
   /** Which camera: "chase" behind the car (default) or "top", the high three-quarter view. */
   view: "chase" | "top" = new URLSearchParams(location.search).get("cam") === "top" ? "top" : "chase";
@@ -129,6 +208,13 @@ export class Renderer {
 
     this.world = buildWorld(city);
     this.scene.add(this.world.group);
+    this.reflector = this.wetRoad(mobile);
+    // Real sodium lights at the lamps nearest the car, so the wet road shows their shine.
+    for (let i = 0; i < 4; i++) {
+      const l = new THREE.PointLight(0xffa850, 0, 22, 1.8);
+      this.lampLights.push(l);
+      this.scene.add(l);
+    }
     loadCityModels(city, this.world);
     this.life = new Life(this.world, city.seed + 5, mobile ? 0.6 : 1);
     this.scene.add(this.life.group);
@@ -220,6 +306,9 @@ export class Renderer {
     this.bloom.enabled = this.level >= 1;
     // Kept small: from behind the car a strong glow turned the headlights into one white blob.
     this.bloom.strength = this.level >= 2 ? 0.28 : 0.22;
+    // The road mirror renders the city a second time, so it goes first when frames run slow.
+    this.reflectOn = this.level >= 1;
+    this.reflectUniform.value = this.reflectOn ? 1 : 0;
     const ratio = this.level >= 2 ? Math.min(window.devicePixelRatio, this.mobile ? 1.5 : 1.75) : this.level === 1 ? Math.min(window.devicePixelRatio, 1.25) : 1;
     if (Math.abs(this.renderer.getPixelRatio() - ratio) > 0.01) {
       this.renderer.setPixelRatio(ratio);
@@ -328,6 +417,8 @@ export class Renderer {
 
   resize(w: number, h: number) {
     this.renderer.setSize(w, h, false);
+    const rs = (this.mobile ? 0.35 : 0.5) * Math.min(1.25, this.renderer.getPixelRatio());
+    this.reflector.getRenderTarget().setSize(Math.max(64, Math.round(w * rs)), Math.max(64, Math.round(h * rs)));
     this.composer.setSize(w, h);
     this.bloom.resolution.set(w / 2, h / 2);
     this.camera.aspect = w / h;
@@ -520,6 +611,16 @@ export class Renderer {
       this.camera.far = this.view === "chase" ? 320 : 1500;
       this.camera.updateProjectionMatrix();
     }
+
+    // Move the real lamp lights to the four lamps nearest the car.
+    const near = this.world.lamps
+      .map((l) => ({ l, d: (l.x - p.pos.x) ** 2 + (l.z - p.pos.z) ** 2 }))
+      .sort((a, b) => a.d - b.d);
+    this.lampLights.forEach((light, i) => {
+      const n = near[i];
+      light.position.set(n.l.x, n.l.y - 0.4, n.l.z);
+      light.intensity = this.level >= 1 ? 70 : 0;
+    });
 
     // Fade the walls that stand between the camera and the car.
     cutaway.uFocus.value.set(p.pos.x, 0, p.pos.z);

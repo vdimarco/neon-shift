@@ -92,6 +92,9 @@ body.touch #help, body.touch .keys-hint, body.touch .job-key { display: none; }
 #brake { grid-column: 1; grid-row: 2; }
 #hand { grid-column: 1; grid-row: 1; }
 #swapbtn { position: fixed; right: calc(14px + env(safe-area-inset-right)); bottom: calc(190px + env(safe-area-inset-bottom)); width: 92px; height: 40px; opacity: 0.45; }
+#carbtn { position: fixed; right: calc(14px + env(safe-area-inset-right)); bottom: calc(238px + env(safe-area-inset-bottom)); width: 92px; height: 40px; opacity: 0.8; }
+#carbtn.ready { opacity: 1; border-color: var(--amber); color: var(--amber); }
+#carhint { margin-top: 4px; color: var(--amber); }
 #swapbtn.ready { opacity: 1; border-color: var(--amber); color: var(--amber); animation: pulse 0.8s infinite alternate; }
 .iconbtn { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: 40px; height: 40px; border-radius: 50%; background: var(--panel); color: var(--ink); border: 1px solid rgba(255,255,255,0.12); font-size: 18px; }
 

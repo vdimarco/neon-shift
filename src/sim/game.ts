@@ -10,9 +10,9 @@ import {
   nodePos,
   roadCenter,
 } from "../city/city";
-import { Rect, Vec2, angleTo, dist, len } from "../core/math";
+import { Rect, Vec2, angleTo, clamp, dist, len } from "../core/math";
 import { Rng } from "../core/rng";
-import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, forwardSpeed, newCar, stepCar } from "./car";
+import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, forwardSpeed, newCar, stepCar } from "./car";
 import {
   DispatchDecision,
   DispatchMove,
@@ -24,7 +24,7 @@ import {
   tacticsForNight,
 } from "./dispatcher";
 import { Driver } from "./driver";
-import { Traffic, TrafficCar } from "./traffic";
+import { Traffic, TrafficCar, TrafficKind } from "./traffic";
 
 export type Phase = "briefing" | "drive" | "robbing" | "escape" | "safe" | "busted" | "wrecked" | "campaignOver";
 
@@ -68,6 +68,40 @@ export type GameEvent =
 
 export interface PlayerInput extends CarInput {
   swap: boolean;
+  /** Get out of the car, or into the nearest car when on foot. */
+  exit?: boolean;
+}
+
+/** What the player's car looks like: their own car, the swap car, or one taken off the street. */
+export type RideLook = "player" | "alt" | TrafficKind;
+
+/** A car left standing in the street, with nobody in it. */
+export interface ParkedCar {
+  id: number;
+  car: CarState;
+  look: RideLook;
+  color?: number;
+}
+
+/** How a person on foot moves, metres a second. */
+export const WALK_SPEED = 4.2;
+export const SPRINT_SPEED = 7.5;
+export const PERSON_RADIUS = 0.45;
+/** How close a car must be to get in. */
+export const ENTER_RANGE = 5;
+
+/** Walk one step: turn on the spot, move along the nose, stop at walls. */
+export function stepFoot(body: CarState, input: CarInput, dt: number, city: City, extra: readonly Rect[]): void {
+  body.heading += clamp(input.steer, -1, 1) * 3.4 * dt;
+  const want = input.throttle > 0 ? (input.handbrake ? SPRINT_SPEED : WALK_SPEED) * input.throttle : input.throttle < 0 ? -1.8 : 0;
+  const f = { x: Math.cos(body.heading), z: Math.sin(body.heading) };
+  const cur = body.vel.x * f.x + body.vel.z * f.z;
+  const v = cur + clamp(want - cur, -20 * dt, 14 * dt);
+  body.vel = { x: f.x * v, z: f.z * v };
+  body.pos = { x: body.pos.x + body.vel.x * dt, z: body.pos.z + body.vel.z * dt };
+  const before = body.damage;
+  collide(body, PERSON_RADIUS, city, extra);
+  body.damage = before;
 }
 
 export interface Campaign {
@@ -92,7 +126,15 @@ export class Game {
   time = 0;
   jobs: JobSite[];
   job: JobSite | null = null;
+  /** The body the player moves now: their car, or their person when on foot. */
   player: CarState;
+  /** The car the player drives, or last drove. */
+  vehicle: CarState;
+  ride: { look: RideLook; color?: number } = { look: "player" };
+  onFoot = false;
+  /** Empty cars in the street, the one the player left among them. */
+  parked: ParkedCar[] = [];
+  private nextParkedId = 1;
   robTimer = 0;
   take = 0;
 
@@ -114,6 +156,8 @@ export class Game {
   /** Ordinary drivers on the city streets. */
   traffic: Traffic;
   private witnessCooldown = 0;
+  /** Cars the player has taken from drivers tonight. */
+  stolen = 0;
   heli: Heli | null = null;
   budget = 0;
   private nextUnitId = 1;
@@ -136,6 +180,7 @@ export class Game {
     moveWindow(city, Math.floor(city.spawn.x / step) - half, Math.floor(city.spawn.z / step) - half);
     this.jobs = jobsForNight(city, campaign.night);
     this.player = newCar(city.spawn, Math.PI / 2);
+    this.vehicle = this.player;
     this.traffic = new Traffic(city, city.seed * 7 + campaign.night * 13, TRAFFIC_COUNT, city.spawn);
   }
 
@@ -182,8 +227,14 @@ export class Game {
     this.time += dt;
     this.bumpCooldown = Math.max(0, this.bumpCooldown - dt);
 
-    const res = stepCar(this.player, input, PLAYER_CAR, dt, this.city, this.obstacles());
-    if (res.impact > 7) this.events.push({ type: "crash", speed: res.impact });
+    if (input.exit) this.toggleCar();
+    if (this.onFoot) {
+      stepFoot(this.player, input, dt, this.city, this.obstacles());
+    } else {
+      const res = stepCar(this.player, input, PLAYER_CAR, dt, this.city, this.obstacles());
+      if (res.impact > 7) this.events.push({ type: "crash", speed: res.impact });
+    }
+    for (const p of this.parked) stepCar(p.car, { throttle: 0, steer: 0, handbrake: true }, PLAYER_CAR, dt, this.city, this.obstacles());
     this.followPlayer();
 
     switch (this.phase) {
@@ -202,7 +253,7 @@ export class Game {
     this.witnessCooldown = Math.max(0, this.witnessCooldown - dt);
     this.traffic.step(
       dt,
-      [this.player, ...this.units.map((u) => u.car)],
+      [this.player, ...this.parked.map((p) => p.car), ...this.units.map((u) => u.car)],
       this.obstacles(),
       new Set(this.roadblocks.map((r) => `${r.node.i},${r.node.j}`)),
     );
@@ -213,7 +264,7 @@ export class Game {
 
   private stepDrive() {
     if (!this.job) return;
-    if (dist(this.player.pos, this.job.pos) < ROB_RADIUS && Math.abs(forwardSpeed(this.player)) < 3) {
+    if (!this.onFoot && dist(this.player.pos, this.job.pos) < ROB_RADIUS && Math.abs(forwardSpeed(this.player)) < 3) {
       this.robTimer = 3 + this.job.risk;
       this.setPhase("robbing");
       this.say("Hold still. The crew is inside.");
@@ -291,7 +342,8 @@ export class Game {
 
     // Busted: a police car is on you and you are not moving.
     const near = this.units.some((u) => u.mode !== "leave" && dist(u.car.pos, this.player.pos) < 5.5);
-    if (near && Math.abs(forwardSpeed(this.player)) < 3) this.bustTimer += dt;
+    // On foot there is no outrunning a car: once one is on you, they get out and grab you.
+    if (near && (this.onFoot || Math.abs(forwardSpeed(this.player)) < 3)) this.bustTimer += this.onFoot ? dt * 1.6 : dt;
     else this.bustTimer = Math.max(0, this.bustTimer - dt * 2);
     if (this.bustTimer > 2.5) {
       this.end("busted");
@@ -300,11 +352,13 @@ export class Game {
 
     // Car swap in an alley.
     if (input.swap && this.swapsLeft > 0) {
-      if (!inAlley(this.city, this.player.pos)) this.say("Swap cars in an alley.");
+      if (this.onFoot) this.say("Get back in a car first.");
+      else if (!inAlley(this.city, this.player.pos)) this.say("Swap cars in an alley.");
       else if (this.spotted) this.say("Not while they can see you.");
       else {
         this.swapsLeft -= 1;
         this.swapped = !this.swapped;
+        this.ride = { look: this.swapped ? "alt" : "player" };
         this.player.damage = 0;
         if (this.heat > 0) {
           this.heat -= 1;
@@ -318,6 +372,13 @@ export class Game {
     // Safehouse.
     for (const s of this.city.safehouses) {
       if (dist(this.player.pos, s) < SAFE_RADIUS && Math.abs(forwardSpeed(this.player)) < 8) {
+        if (this.onFoot) {
+          if (this.time - this.lastSafeHint > 4) {
+            this.lastSafeHint = this.time;
+            this.say("The garage is for cars. Bring one in.");
+          }
+          continue;
+        }
         if (this.heat > 0) {
           if (this.time - this.lastSafeHint > 4) {
             this.lastSafeHint = this.time;
@@ -349,6 +410,7 @@ export class Game {
     if (Math.abs(bi - ci) < 2 && Math.abs(bj - cj) < 2) return;
     moveWindow(this.city, bi - half, bj - half);
     this.traffic.recycle(this.player.pos);
+    this.parked = this.parked.filter((p) => dist(p.car.pos, this.player.pos) < step * 5);
   }
 
   private nodeKey(p: Vec2): string {
@@ -597,16 +659,18 @@ export class Game {
   }
 
   private carCollisions() {
-    const bodies: Array<{ car: CarState; traffic?: TrafficCar; police?: boolean }> = [
-      { car: this.player },
-      ...this.units.map((u) => ({ car: u.car, police: true })),
-      ...this.traffic.cars.map((t) => ({ car: t.car, traffic: t })),
+    const car = PLAYER_CAR.radius;
+    const bodies: Array<{ car: CarState; r: number; traffic?: TrafficCar; police?: boolean }> = [
+      { car: this.player, r: this.onFoot ? PERSON_RADIUS : car },
+      ...this.units.map((u) => ({ car: u.car, r: car, police: true })),
+      ...this.traffic.cars.map((t) => ({ car: t.car, r: car, traffic: t })),
+      ...this.parked.map((p) => ({ car: p.car, r: car })),
     ];
-    const r = PLAYER_CAR.radius * 2;
     for (let a = 0; a < bodies.length; a++) {
       for (let b = a + 1; b < bodies.length; b++) {
         const A = bodies[a].car;
         const B = bodies[b].car;
+        const r = bodies[a].r + bodies[b].r;
         const dx = B.pos.x - A.pos.x;
         const dz = B.pos.z - A.pos.z;
         if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
@@ -614,11 +678,21 @@ export class Game {
         if (d >= r || d < 1e-6) continue;
         const nx = dx / d;
         const nz = dz / d;
-        const push = (r - d) / 2;
-        A.pos = { x: A.pos.x - nx * push, z: A.pos.z - nz * push };
-        B.pos = { x: B.pos.x + nx * push, z: B.pos.z + nz * push };
+        // A person is light: a car pushes them aside and does not slow.
+        const share = a === 0 && this.onFoot ? 1 : 0.5;
+        A.pos = { x: A.pos.x - nx * (r - d) * share, z: A.pos.z - nz * (r - d) * share };
+        B.pos = { x: B.pos.x + nx * (r - d) * (1 - share), z: B.pos.z + nz * (r - d) * (1 - share) };
         const rel = (A.vel.x - B.vel.x) * nx + (A.vel.z - B.vel.z) * nz;
         if (rel <= 0) continue;
+        if (a === 0 && this.onFoot) {
+          A.vel = { x: A.vel.x - nx * rel, z: A.vel.z - nz * rel };
+          if (rel > 4) {
+            A.damage = Math.min(100, A.damage + rel * 4);
+            this.events.push({ type: "crash", speed: rel });
+            if (A.damage < 100) this.say("You got hit by a car.");
+          }
+          continue;
+        }
         A.vel = { x: A.vel.x - nx * rel * 0.6, z: A.vel.z - nz * rel * 0.6 };
         B.vel = { x: B.vel.x + nx * rel * 0.6, z: B.vel.z + nz * rel * 0.6 };
         if (rel > 5) {
@@ -642,14 +716,85 @@ export class Game {
   }
 
   /** A driver you hit calls it in: the police learn where you are, but you are not in sight. */
-  private witness() {
-    if (this.phase !== "escape" || this.heat <= 0 || this.spotted || this.witnessCooldown > 0) return;
+  private witness(carjack = false) {
+    if (this.phase !== "escape" || this.heat <= 0 || this.spotted || (!carjack && this.witnessCooldown > 0)) return;
     this.witnessCooldown = 10;
     this.lastSeen = { ...this.player.pos };
     this.lastSeenVel = { ...this.player.vel };
     this.unseenFor = 0;
+    if (carjack) {
+      this.radio(`Dispatch, a driver reports a carjacking at ${crossStreets(this.city, this.player.pos)}. Suspect took the car.`, "dispatch");
+      return;
+    }
     this.radio(`Dispatch, a caller reports a hit and run at ${crossStreets(this.city, this.player.pos)}.`, "dispatch");
     this.say("A driver you hit called the police.");
+  }
+
+  /** The nearest car the player can get into, if one is in reach. */
+  nearestCar(): { car: CarState; parked?: ParkedCar; traffic?: TrafficCar } | null {
+    if (!this.onFoot) return null;
+    let best: { car: CarState; parked?: ParkedCar; traffic?: TrafficCar } | null = null;
+    let bestD = ENTER_RANGE;
+    for (const p of this.parked) {
+      const d = dist(p.car.pos, this.player.pos);
+      if (d < bestD) {
+        bestD = d;
+        best = { car: p.car, parked: p };
+      }
+    }
+    for (const t of this.traffic.cars) {
+      const d = dist(t.car.pos, this.player.pos);
+      if (d < bestD) {
+        bestD = d;
+        best = { car: t.car, traffic: t };
+      }
+    }
+    return best;
+  }
+
+  /** Get out of the car, or into the nearest one. Taking a car with a driver in it is theft. */
+  toggleCar() {
+    if (this.over) return;
+    if (!this.onFoot) {
+      if (this.phase === "robbing") {
+        this.say("The crew needs you at the wheel.");
+        return;
+      }
+      if (len(this.player.vel) > 6) {
+        this.say("Slow down to get out.");
+        return;
+      }
+      const c = this.player;
+      // Step out on the driver's side, to the left of the nose.
+      const side = { x: Math.cos(c.heading - Math.PI / 2), z: Math.sin(c.heading - Math.PI / 2) };
+      this.parked.push({ id: this.nextParkedId++, car: c, look: this.ride.look, color: this.ride.color });
+      const body = newCar({ x: c.pos.x + side.x * 1.9, z: c.pos.z + side.z * 1.9 }, c.heading);
+      collide(body, PERSON_RADIUS, this.city, this.obstacles());
+      body.damage = 0;
+      this.player = body;
+      this.onFoot = true;
+      return;
+    }
+    const near = this.nearestCar();
+    if (!near) {
+      this.say("No car close enough.");
+      return;
+    }
+    if (near.parked) {
+      this.parked = this.parked.filter((p) => p !== near.parked);
+      this.ride = { look: near.parked.look, color: near.parked.color };
+    } else if (near.traffic) {
+      const t = near.traffic;
+      this.traffic.cars = this.traffic.cars.filter((x) => x !== t);
+      this.ride = { look: t.kind, color: t.color };
+      t.car.vel = { x: 0, z: 0 };
+      this.say(t.kind === "taxi" ? "You pulled the cabbie out. The cabbie is running for a phone." : "You pulled the driver out. The driver is running for a phone.");
+      this.stolen += 1;
+      this.witness(true);
+    }
+    this.player = near.car;
+    this.vehicle = near.car;
+    this.onFoot = false;
   }
 
   /** True while the player's car is inside an alley, where a swap works. */

@@ -77,6 +77,7 @@ export class Hud {
     $("take").textContent = game.take ? `$${game.take.toLocaleString()}` : "–";
     $("speed").textContent = `${game.speedKmh()} km/h`;
     $("damage").style.width = `${Math.max(0, 100 - game.player.damage)}%`;
+    $("damage-label").textContent = game.onFoot ? "Health" : "Car";
 
     const stars = $("heat");
     let html = "";
@@ -100,6 +101,20 @@ export class Hud {
     const canSwap = game.phase === "escape" && game.swapsLeft > 0;
     $("swap").style.display = canSwap ? "" : "none";
     $("swapbtn").classList.toggle("ready", canSwap && game.inAlleyNow());
+
+    // Getting in and out.
+    const near = game.nearestCar();
+    const hint = game.onFoot
+      ? near
+        ? near.traffic
+          ? "F: take this car"
+          : "F: get in"
+        : "On foot · find a car"
+      : "";
+    $("carhint").textContent = hint;
+    const btn = $("carbtn");
+    btn.textContent = game.onFoot ? (near?.traffic ? "TAKE" : "GET IN") : "EXIT";
+    btn.classList.toggle("ready", game.onFoot && !!near);
 
     this.drawMini(game);
   }
@@ -182,7 +197,7 @@ export class Hud {
     const el = $("end");
     el.classList.add("show");
     const titles: Record<string, string> = { safe: "Clean getaway", busted: "Busted", wrecked: "Wrecked" };
-    $("end-title").textContent = titles[game.phase] ?? "";
+    $("end-title").textContent = game.phase === "wrecked" && game.onFoot ? "Hit by a car" : titles[game.phase] ?? "";
     $("end-title").className = game.phase;
     const car = $("end-car") as HTMLImageElement;
     car.src = `./art/${game.phase === "busted" ? "car-police" : "car-player"}.webp`;

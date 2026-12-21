@@ -7,6 +7,7 @@ class Touch {
   brake = false;
   hand = false;
   private swapTaps = 0;
+  private carTaps = 0;
   private stickId: number | null = null;
   private stickX0 = 0;
   readonly active: boolean;
@@ -60,10 +61,22 @@ class Touch {
     hold("gas", (v) => (this.gas = v));
     hold("brake", (v) => (this.brake = v));
     hold("hand", (v) => (this.hand = v));
+    document.getElementById("carbtn")!.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.carTaps++;
+    });
     document.getElementById("swapbtn")!.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.swapTaps++;
     });
+  }
+
+  takeCar(): boolean {
+    if (this.carTaps > 0) {
+      this.carTaps = 0;
+      return true;
+    }
+    return false;
   }
 
   takeSwap(): boolean {
@@ -80,6 +93,7 @@ export class Input {
   private keys = new Set<string>();
   private pressed = new Set<string>();
   readonly touch = new Touch();
+  private padY = false;
 
   constructor(target: Window) {
     target.addEventListener("keydown", (e) => {
@@ -113,12 +127,14 @@ export class Input {
     let steer = (k.has("d") || k.has("arrowright") ? 1 : 0) - (k.has("a") || k.has("arrowleft") ? 1 : 0);
     let handbrake = k.has(" ");
     let swap = this.tapped("e");
+    let exit = this.tapped("f");
     const t = this.touch;
     if (t.active) {
       if (t.gas || t.brake) throttle = (t.gas ? 1 : 0) - (t.brake ? 1 : 0);
       if (t.steer) steer = t.steer;
       if (t.hand) handbrake = true;
       if (t.takeSwap()) swap = true;
+      if (t.takeCar()) exit = true;
     }
 
     const pads = typeof navigator !== "undefined" && navigator.getGamepads ? navigator.getGamepads() : [];
@@ -131,7 +147,11 @@ export class Input {
       if (Math.abs(x) > 0.15) steer = x;
       if (pad.buttons[0]?.pressed || pad.buttons[5]?.pressed) handbrake = true;
       if (pad.buttons[2]?.pressed) swap = true;
+      // Y, once per press.
+      const y = !!pad.buttons[3]?.pressed;
+      if (y && !this.padY) exit = true;
+      this.padY = y;
     }
-    return { throttle, steer, handbrake, swap };
+    return { throttle, steer, handbrake, swap, exit };
   }
 }

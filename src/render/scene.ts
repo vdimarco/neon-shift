@@ -9,7 +9,7 @@ import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
-import { Life, Particles } from "./life";
+import { Life, Particles, PersonMesh, makePerson, posePerson } from "./life";
 import { radial } from "./textures";
 import { ROAD_TILE, WorldInfo, buildWorld, cutaway, makeRoad } from "./world";
 
@@ -118,6 +118,13 @@ export class Renderer {
   private headlight: THREE.SpotLight;
   private police = new Map<number, CarMesh>();
   private traffic = new Map<number, CarMesh>();
+  /** Empty cars standing in the street. */
+  private parked = new Map<number, CarMesh>();
+  /** A car taken off the street, rebuilt when the player takes another. */
+  private stolen: CarMesh | null = null;
+  private stolenKey = "";
+  /** The player on foot. */
+  private person: PersonMesh;
   private roadblocks = new Map<string, THREE.Group>();
   private jobMarker: THREE.Group;
   private safeMarkers: THREE.Group[] = [];
@@ -317,6 +324,9 @@ export class Renderer {
     this.playerAlt = makeCar("alt");
     this.playerAlt.group.visible = false;
     this.scene.add(this.player.group, this.playerAlt.group);
+    this.person = makePerson();
+    this.person.group.visible = false;
+    this.scene.add(this.person.group);
     this.headlight = new THREE.SpotLight(0xfff1d0, 24, 40, 0.34, 0.8, 1.6);
     this.scene.add(this.headlight, this.headlight.target);
 
@@ -598,20 +608,52 @@ export class Renderer {
     const p = game.player;
     const speed = Math.hypot(p.vel.x, p.vel.z);
 
-    const active = game.swapped ? this.playerAlt : this.player;
-    const other = game.swapped ? this.player : this.playerAlt;
-    active.group.visible = true;
-    other.group.visible = false;
-    active.group.position.set(p.pos.x, 0, p.pos.z);
-    active.group.rotation.y = -p.heading;
-    const fx = Math.cos(p.heading);
-    const fz = Math.sin(p.heading);
-    const fwd = p.vel.x * fx + p.vel.z * fz;
-    applyModel(active);
-    flashCar(active, this.time, 0, fwd < this.lastFwd - 0.05 || Math.abs(fwd) < 0.5);
-    this.lastFwd = fwd;
-    this.headlight.position.set(p.pos.x + fx * 2, 1.4, p.pos.z + fz * 2);
-    this.headlight.target.position.set(p.pos.x + fx * 25, 0, p.pos.z + fz * 25);
+    // The car the player drives, or left standing when on foot.
+    const look = game.ride.look;
+    let active: CarMesh | null = null;
+    if (!game.onFoot) {
+      if (look === "player") active = this.player;
+      else if (look === "alt") active = this.playerAlt;
+      else {
+        const key = `${look}:${game.ride.color ?? ""}`;
+        if (key !== this.stolenKey) {
+          if (this.stolen) this.scene.remove(this.stolen.group);
+          this.stolen = makeCar(TRAFFIC_LOOK[look], look === "sedan" ? game.ride.color : undefined);
+          this.stolenKey = key;
+          this.scene.add(this.stolen.group);
+        }
+        active = this.stolen;
+      }
+    }
+    for (const m of [this.player, this.playerAlt, this.stolen]) if (m) m.group.visible = m === active;
+    const v = game.vehicle;
+    const fx = Math.cos(v.heading);
+    const fz = Math.sin(v.heading);
+    if (active) {
+      active.group.position.set(p.pos.x, 0, p.pos.z);
+      active.group.rotation.y = -p.heading;
+      const fwd = p.vel.x * fx + p.vel.z * fz;
+      applyModel(active);
+      flashCar(active, this.time, 0, fwd < this.lastFwd - 0.05 || Math.abs(fwd) < 0.5);
+      this.lastFwd = fwd;
+    }
+    // Headlights stay on the car, driven or not.
+    this.headlight.position.set(v.pos.x + fx * 2, 1.4, v.pos.z + fz * 2);
+    this.headlight.target.position.set(v.pos.x + fx * 25, 0, v.pos.z + fz * 25);
+    this.person.group.visible = game.onFoot;
+    if (game.onFoot) {
+      // The model faces +z; heading 0 points along +x.
+      this.person.group.position.set(p.pos.x, 0.3, p.pos.z);
+      this.person.group.rotation.y = Math.PI / 2 - p.heading;
+      posePerson(this.person, speed, dt);
+    }
+    const liveParked = new Set<number>();
+    for (const pc of game.parked) {
+      liveParked.add(pc.id);
+      const pl: CarLook = pc.look === "player" ? "player" : pc.look === "alt" ? "alt" : TRAFFIC_LOOK[pc.look];
+      this.syncCar(this.parked, pc.id, pl, pc.look === "sedan" ? pc.color : undefined, pc.car.pos, pc.car.heading, false, pc.id);
+    }
+    this.prune(this.parked, liveParked);
 
     // Police and city traffic.
     const livePolice = new Set<number>();
@@ -677,10 +719,12 @@ export class Renderer {
       this.camYaw += dy * (1 - Math.exp(-dt * 3));
       const cx = Math.cos(this.camYaw);
       const cz = Math.sin(this.camYaw);
-      const back = (13 + speed * 0.22) * narrow;
-      const up = (7.5 + speed * 0.1) * Math.sqrt(narrow);
-      const ahead = 7 + speed * 0.35;
-      target = new THREE.Vector3(p.pos.x + cx * ahead, 1.2, p.pos.z + cz * ahead);
+      // On foot the camera comes in close behind the person's shoulder.
+      const foot = game.onFoot;
+      const back = foot ? 5.2 * narrow : (13 + speed * 0.22) * narrow;
+      const up = foot ? 2.7 * Math.sqrt(narrow) : (7.5 + speed * 0.1) * Math.sqrt(narrow);
+      const ahead = foot ? 3 : 7 + speed * 0.35;
+      target = new THREE.Vector3(p.pos.x + cx * ahead, foot ? 1.5 : 1.2, p.pos.z + cz * ahead);
       desired = new THREE.Vector3(p.pos.x - cx * back, up, p.pos.z - cz * back);
     } else {
       const look = 0.45 + Math.min(1, speed / 30) * 0.35;

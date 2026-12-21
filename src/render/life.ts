@@ -143,6 +143,10 @@ interface Walker {
   dodge: number;
   pause: number;
   phase: number;
+  /** Body scale, so people are not all one height. */
+  height: number;
+  /** Stride phase in radians. */
+  stride: number;
   /** World position and heading this frame. */
   x: number;
   z: number;
@@ -163,24 +167,133 @@ function perimeterPoint(r: Rect, s: number): { x: number; z: number; tx: number;
   return { x: r.minX, z: r.maxZ - t, tx: 0, tz: -1, nx: 1, nz: 0 };
 }
 
-const COATS = [0x8c2a2a, 0x2a4c8c, 0x2b2b30, 0x6e5b3a, 0x3a6e4f, 0x7a3a7a, 0xc9a227, 0x45505e, 0xb85c2a, 0x1f6f78];
-const SKIN = [0xf1c9a5, 0xd9a273, 0xa86f45, 0x6b4227, 0xe0b48a];
-const HATS = [0xc0392b, 0x2c3e50, 0xf1c40f, 0x16a085, 0xecf0f1, 0x8e44ad];
+// Winter clothes in the muted colours people wear in a northern city at night.
+const COATS = [0x2b2d33, 0x1f2a3a, 0x3b3430, 0x4a3b2c, 0x2e3a33, 0x5a2a2a, 0x6b5a43, 0x3a3f4a, 0x23262b, 0x704a2a, 0x274a55, 0x5d5f63];
+const TROUSERS = [0x1c1e24, 0x262b36, 0x2f2a26, 0x1a1a1a, 0x34383f, 0x2b3550];
+const SKIN = [0xe8bfa0, 0xd2a079, 0xb07a52, 0x7c4e30, 0x5a3622, 0xe3b691];
+const HAIR = [0x1a1410, 0x2e2118, 0x4a3524, 0x6b5640, 0x8a8a8a, 0x101010];
+const TOQUES = [0x8c2f2f, 0x2c3e50, 0x7f6a3a, 0x3d5c4a, 0xb8b2a8, 0x4a3a5c, 0x1e1e22];
+
+/** Joints of a person, in metres above their feet. Model space faces +z. */
+const HIP_Y = 0.92;
+const SHOULDER_Y = 1.42;
+const SHOULDER_X = 0.2;
+
+/** Body parts, each built round its own joint so a limb can swing about it. */
+function personParts() {
+  // Coat: a lathe from the hem up to the collar, flattened front to back.
+  const coat = new THREE.LatheGeometry(
+    [
+      [0.0, 0.7],
+      [0.205, 0.72],
+      [0.19, 0.95],
+      [0.175, 1.12],
+      [0.19, 1.28],
+      [0.198, 1.36],
+      [0.192, 1.42],
+      [0.17, 1.465],
+      [0.13, 1.495],
+      [0.08, 1.52],
+      [0.0, 1.54],
+    ].map(([r, y]) => new THREE.Vector2(r, y)),
+    12,
+  ).scale(1, 1, 0.72);
+  const scarf = new THREE.CylinderGeometry(0.075, 0.09, 0.09, 10).translate(0, 1.53, 0);
+  const torso = mergeGeometries([coat, scarf.scale(1, 1, 0.85)])!;
+  const head = new THREE.SphereGeometry(0.1, 12, 10).scale(0.92, 1.12, 1).translate(0, 1.67, 0.005);
+  const toque = mergeGeometries([
+    new THREE.SphereGeometry(0.106, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 1.15, 1.04).translate(0, 1.69, 0),
+    new THREE.CylinderGeometry(0.108, 0.108, 0.04, 12).translate(0, 1.695, 0),
+  ])!;
+  // A leg hangs from the hip: thigh and shin taper, a boot at the bottom.
+  const leg = mergeGeometries([
+    new THREE.CylinderGeometry(0.078, 0.058, HIP_Y - 0.08, 8).translate(0, -(HIP_Y - 0.08) / 2, 0),
+    new THREE.BoxGeometry(0.11, 0.1, 0.25).translate(0, -HIP_Y + 0.05, 0.05),
+  ])!;
+  const arm = mergeGeometries([
+    new THREE.CylinderGeometry(0.06, 0.05, 0.6, 7).translate(0, -0.3, 0),
+    new THREE.SphereGeometry(0.048, 6, 5).scale(1, 1.2, 0.8).translate(0, -0.63, 0),
+  ])!;
+  return { torso, head, toque, leg, arm };
+}
+
+let partsCache: ReturnType<typeof personParts> | null = null;
+const parts = () => (partsCache ??= personParts());
+
+/** How far legs and arms swing at a stride phase, from 0 (standing) to full walk. */
+function swing(phase: number, amount: number) {
+  const s = Math.sin(phase);
+  return { leg: s * 0.55 * amount, arm: -s * 0.45 * amount, bob: Math.abs(Math.cos(phase)) * 0.04 * amount };
+}
+
+export interface PersonMesh {
+  group: THREE.Group;
+  legL: THREE.Object3D;
+  legR: THREE.Object3D;
+  armL: THREE.Object3D;
+  armR: THREE.Object3D;
+  body: THREE.Object3D;
+  stride: number;
+}
+
+/** One person as plain meshes, for the player on foot. */
+export function makePerson(coat = 0x7a2f22, skin = SKIN[1], trousers = TROUSERS[1], hat = 0x1e1e22): PersonMesh {
+  const P = parts();
+  const mat = (c: number, r = 0.85) => new THREE.MeshStandardMaterial({ color: c, roughness: r });
+  const group = new THREE.Group();
+  const body = new THREE.Group();
+  group.add(body);
+  body.add(new THREE.Mesh(P.torso, mat(coat)), new THREE.Mesh(P.head, mat(skin, 0.6)), new THREE.Mesh(P.toque, mat(hat, 0.95)));
+  const limb = (g: THREE.BufferGeometry, c: number, x: number, y: number) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, 0);
+    pivot.add(new THREE.Mesh(g, mat(c)));
+    body.add(pivot);
+    return pivot;
+  };
+  const legL = limb(P.leg, trousers, -0.095, HIP_Y);
+  const legR = limb(P.leg, trousers, 0.095, HIP_Y);
+  const armL = limb(P.arm, coat, -SHOULDER_X, SHOULDER_Y);
+  const armR = limb(P.arm, coat, SHOULDER_X, SHOULDER_Y);
+  armL.rotation.z = -0.12;
+  armR.rotation.z = 0.12;
+  group.traverse((o) => (o.castShadow = true));
+  return { group, legL, legR, armL, armR, body, stride: 0 };
+}
+
+/** Pose the player's person for its speed (metres a second). */
+export function posePerson(p: PersonMesh, speed: number, dt: number) {
+  const amount = Math.min(1, speed / 2.2);
+  const run = Math.min(1, Math.max(0, (speed - 3) / 4));
+  p.stride += dt * (speed > 0.2 ? 2.2 + speed * 1.35 : 0);
+  if (speed <= 0.2) p.stride += (Math.round(p.stride / Math.PI) * Math.PI - p.stride) * Math.min(1, dt * 8);
+  const sw = swing(p.stride, amount * (1 + run * 0.5));
+  p.legL.rotation.x = sw.leg;
+  p.legR.rotation.x = -sw.leg;
+  p.armL.rotation.x = sw.arm - run * 0.5;
+  p.armR.rotation.x = -sw.arm - run * 0.5;
+  p.body.position.y = sw.bob * (1 + run);
+  p.body.rotation.x = run * 0.18;
+}
 
 export class Life {
   readonly group = new THREE.Group();
   private walkers: Walker[] = [];
-  private bodies: THREE.InstancedMesh;
+  private torsos: THREE.InstancedMesh;
   private heads: THREE.InstancedMesh;
   private hats: THREE.InstancedMesh;
+  private legs: THREE.InstancedMesh;
+  private arms: THREE.InstancedMesh;
   private steam: Plumes;
   private smoke: Plumes;
   private snow: Snow | null = null;
   private m = new THREE.Matrix4();
+  private j = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private v = new THREE.Vector3();
-  private one = new THREE.Vector3(1.2, 1.2, 1.2);
+  private one = new THREE.Vector3(1, 1, 1);
   private up = new THREE.Vector3(0, 1, 0);
+  private e = new THREE.Euler();
 
   /** `withSnow`: the falling snow follows the camera, so only one Life in the scene carries it. */
   constructor(world: Pick<WorldInfo, "walks" | "vents" | "chimneys">, seed: number, density = 1, withSnow = true) {
@@ -193,11 +306,13 @@ export class Life {
         this.walkers.push({
           rect: w.rect,
           s: r() * P,
-          speed: idle ? 0 : 1.1 + r() * 0.7,
+          speed: idle ? 0 : 1.15 + r() * 0.45,
           dir: r() < 0.5 ? 1 : -1,
           dodge: 0,
           pause: 0,
           phase: r() * 10,
+          height: 0.92 + r() * 0.16,
+          stride: r() * 6,
           x: 0,
           z: 0,
           yaw: 0,
@@ -205,29 +320,32 @@ export class Life {
       }
     }
     const n = this.walkers.length;
-    // A person in a winter coat: legs, a coat that widens to the hem, and arms, so the
-    // shape reads as a person from the low camera, not as a pill.
-    const body = mergeGeometries([
-      new THREE.CylinderGeometry(0.085, 0.075, 0.8, 6).translate(-0.11, 0.4, 0),
-      new THREE.CylinderGeometry(0.085, 0.075, 0.8, 6).translate(0.11, 0.4, 0),
-      new THREE.CylinderGeometry(0.2, 0.29, 0.85, 8).translate(0, 1.15, 0),
-      new THREE.SphereGeometry(0.2, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).scale(1.05, 0.5, 0.9).translate(0, 1.57, 0),
-      new THREE.CylinderGeometry(0.065, 0.06, 0.7, 5).rotateZ(0.12).translate(-0.27, 1.17, 0),
-      new THREE.CylinderGeometry(0.065, 0.06, 0.7, 5).rotateZ(-0.12).translate(0.27, 1.17, 0),
-    ])!;
-    this.bodies = new THREE.InstancedMesh(body, new THREE.MeshStandardMaterial({ roughness: 0.85 }), n);
-    this.heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.22, 8, 6).translate(0, 1.78, 0), new THREE.MeshStandardMaterial({ roughness: 0.7 }), n);
-    this.hats = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 1.86, 0), new THREE.MeshStandardMaterial({ roughness: 0.9 }), n);
-    const c = new THREE.Color();
-    for (let i = 0; i < n; i++) {
-      this.bodies.setColorAt(i, c.setHex(COATS[Math.floor(r() * COATS.length)]));
-      this.heads.setColorAt(i, c.setHex(SKIN[Math.floor(r() * SKIN.length)]));
-      this.hats.setColorAt(i, c.setHex(HATS[Math.floor(r() * HATS.length)]));
-    }
-    for (const im of [this.bodies, this.heads, this.hats]) {
+    const P = parts();
+    const mk = (g: THREE.BufferGeometry, count: number, rough: number) => {
+      const im = new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ roughness: rough }), count);
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       im.frustumCulled = false;
       this.group.add(im);
+      return im;
+    };
+    this.torsos = mk(P.torso, n, 0.88);
+    this.heads = mk(P.head, n, 0.6);
+    this.hats = mk(P.toque, n, 0.95);
+    this.legs = mk(P.leg, n * 2, 0.85);
+    this.arms = mk(P.arm, n * 2, 0.88);
+    const c = new THREE.Color();
+    const pick = (a: number[]) => a[Math.floor(r() * a.length)];
+    for (let i = 0; i < n; i++) {
+      const coat = pick(COATS);
+      const trousers = pick(TROUSERS);
+      this.torsos.setColorAt(i, c.setHex(coat));
+      this.heads.setColorAt(i, c.setHex(pick(SKIN)));
+      // About half wear a toque; the rest show their hair.
+      this.hats.setColorAt(i, c.setHex(r() < 0.55 ? pick(TOQUES) : pick(HAIR)));
+      for (const k of [0, 1]) {
+        this.legs.setColorAt(i * 2 + k, c.setHex(trousers));
+        this.arms.setColorAt(i * 2 + k, c.setHex(coat));
+      }
     }
 
     this.steam = new Plumes(world.vents, 0x6f7682, 1.4, 2.2, 3.5, 6);
@@ -271,15 +389,29 @@ export class Life {
       const moving = w.speed > 0 && w.pause <= 0;
       const yaw = near ? Math.atan2(-dx, -dz) : moving ? Math.atan2(p.tx * w.dir, p.tz * w.dir) : Math.atan2(-p.nx, -p.nz);
       w.yaw = yaw;
-      const bob = moving ? Math.abs(Math.sin(time * 9 + w.phase)) * 0.08 : Math.sin(time * 1.5 + w.phase) * 0.01;
+      const amount = moving ? 1 : 0;
+      if (moving) w.stride += dt * (2.4 + w.speed * 1.4);
+      else w.stride += (Math.round(w.stride / Math.PI) * Math.PI - w.stride) * Math.min(1, dt * 6);
+      const sw = swing(w.stride, amount);
+      const breathe = moving ? 0 : Math.sin(time * 1.5 + w.phase) * 0.006;
       this.q.setFromAxisAngle(this.up, yaw);
-      this.m.compose(this.v.set(w.x, 0.3 + bob, w.z), this.q, this.one);
-      this.bodies.setMatrixAt(i, this.m);
+      this.one.setScalar(w.height);
+      this.m.compose(this.v.set(w.x, 0.3 + sw.bob + breathe, w.z), this.q, this.one);
+      this.torsos.setMatrixAt(i, this.m);
       this.heads.setMatrixAt(i, this.m);
       this.hats.setMatrixAt(i, this.m);
+      this.limb(this.legs, i * 2, -0.095, HIP_Y, sw.leg, 0);
+      this.limb(this.legs, i * 2 + 1, 0.095, HIP_Y, -sw.leg, 0);
+      this.limb(this.arms, i * 2, -SHOULDER_X, SHOULDER_Y, sw.arm, -0.12);
+      this.limb(this.arms, i * 2 + 1, SHOULDER_X, SHOULDER_Y, -sw.arm, 0.12);
     }
-    this.bodies.instanceMatrix.needsUpdate = true;
-    this.heads.instanceMatrix.needsUpdate = true;
-    this.hats.instanceMatrix.needsUpdate = true;
+    for (const im of [this.torsos, this.heads, this.hats, this.legs, this.arms]) im.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Place one limb: the body matrix, then the joint, then the swing about the joint. */
+  private limb(im: THREE.InstancedMesh, k: number, x: number, y: number, rx: number, rz: number) {
+    this.j.makeRotationFromEuler(this.e.set(rx, 0, rz));
+    this.j.setPosition(x, y, 0);
+    im.setMatrixAt(k, this.j.premultiply(this.m));
   }
 }

@@ -16,13 +16,14 @@
       <div class="row money"><span class="label">Bank</span> <span id="bank">$0</span></div>
       <div class="row money"><span class="label">Take</span> <span id="take">–</span></div>
       <div class="row"><span class="label">Speed</span> <span id="speed">0 km/h</span></div>
-      <div class="row"><span class="label">Car</span> <span class="bar"><span id="damage"></span></span></div>
+      <div class="row"><span class="label" id="damage-label">Car</span> <span class="bar"><span id="damage"></span></span></div>
     </div>
 
     <div id="hud-top-right" class="panel">
       <div id="heat"></div>
       <div id="status"></div>
       <div id="swap" class="small">E in an alley: swap cars (once a night)</div>
+      <div id="carhint" class="small"></div>
     </div>
 
     <div id="radio" class="panel">
@@ -32,11 +33,12 @@
 
     <canvas id="minimap" width="220" height="220"></canvas>
     <div id="toast"></div>
-    <div id="help" class="small">WASD or arrows: drive · Space: handbrake · E: swap cars · M: sound</div>
+    <div id="help" class="small">WASD or arrows: drive or walk · Space: handbrake or sprint · F: get out or take a car · E: swap cars · M: sound</div>
 
     <div id="touch">
       <div id="stick" aria-label="Steer"><div id="knob"></div><span class="hint">◀ steer ▶</span></div>
       <div id="pedals">
+        <button id="carbtn" class="tbtn small-btn" aria-label="Get out or take a car">EXIT</button>
         <button id="swapbtn" class="tbtn small-btn" aria-label="Swap cars">SWAP</button>
         <button id="hand" class="tbtn" aria-label="Handbrake">DRIFT</button>
         <button id="brake" class="tbtn" aria-label="Brake and reverse">BRAKE</button>

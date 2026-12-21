@@ -135,7 +135,7 @@ class Snow {
 
 // ---- People on the sidewalks.
 
-interface Walker {
+export interface Walker {
   rect: Rect;
   s: number;
   speed: number;
@@ -147,6 +147,8 @@ interface Walker {
   height: number;
   /** Stride phase in radians. */
   stride: number;
+  /** True while walking this frame. */
+  moving?: boolean;
   /** World position and heading this frame. */
   x: number;
   z: number;
@@ -278,7 +280,9 @@ export function posePerson(p: PersonMesh, speed: number, dt: number) {
 
 export class Life {
   readonly group = new THREE.Group();
-  private walkers: Walker[] = [];
+  readonly walkers: Walker[] = [];
+  /** Walkers drawn by an AI-made person instead; the built body is hidden. */
+  readonly hidden = new Set<number>();
   private torsos: THREE.InstancedMesh;
   private heads: THREE.InstancedMesh;
   private hats: THREE.InstancedMesh;
@@ -389,13 +393,14 @@ export class Life {
       const moving = w.speed > 0 && w.pause <= 0;
       const yaw = near ? Math.atan2(-dx, -dz) : moving ? Math.atan2(p.tx * w.dir, p.tz * w.dir) : Math.atan2(-p.nx, -p.nz);
       w.yaw = yaw;
+      w.moving = moving;
       const amount = moving ? 1 : 0;
       if (moving) w.stride += dt * (2.4 + w.speed * 1.4);
       else w.stride += (Math.round(w.stride / Math.PI) * Math.PI - w.stride) * Math.min(1, dt * 6);
       const sw = swing(w.stride, amount);
       const breathe = moving ? 0 : Math.sin(time * 1.5 + w.phase) * 0.006;
       this.q.setFromAxisAngle(this.up, yaw);
-      this.one.setScalar(w.height);
+      this.one.setScalar(this.hidden.has(i) ? 0 : w.height);
       this.m.compose(this.v.set(w.x, 0.3 + sw.bob + breathe, w.z), this.q, this.one);
       this.torsos.setMatrixAt(i, this.m);
       this.heads.setMatrixAt(i, this.m);

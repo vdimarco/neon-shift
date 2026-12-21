@@ -29,6 +29,14 @@ const PROPS = {
   pickup: { file: "prop-pickup.glb", height: 1.9 },
   wagon: { file: "prop-wagon.glb", height: 1.5 },
   news: { file: "prop-news.glb", height: 1.2 },
+  signal: { file: "prop-signal.glb", height: 4.6 },
+  bench: { file: "prop-bench.glb", height: 0.9 },
+  bin: { file: "prop-bin.glb", height: 1.05 },
+  mailbox: { file: "prop-mailbox.glb", height: 1.25 },
+  meter: { file: "prop-meter.glb", height: 1.35 },
+  stop: { file: "prop-stop.glb", height: 2.5 },
+  van: { file: "prop-van.glb", height: 2.6 },
+  booth: { file: "prop-booth.glb", height: 2.3 },
 };
 type PropKind = keyof typeof PROPS;
 
@@ -261,11 +269,33 @@ export function loadCityModels(city: City, world: WorldInfo): void {
       if (b.district !== "port") put("news", r.maxX - 5, r.minZ + e, 0);
       // A bus shelter on some blocks, along the south curb, facing the road.
       if (b.district !== "port" && rnd() < 0.4) put("shelter", (r.minX + r.maxX) / 2 + (rnd() - 0.5) * 10, r.maxZ - 1.2, Math.PI);
+      // Corners: traffic lights where the city is busy, stop signs on the quiet streets.
+      const busy = b.district === "downtown" || (b.district === "residential" && (b.ix + b.iz) % 3 === 0);
+      if (busy) {
+        put("signal", r.minX + 0.7, r.minZ + 0.7, Math.PI / 4);
+        put("signal", r.maxX - 0.7, r.maxZ - 0.7, (Math.PI * 5) / 4);
+      } else if (b.district !== "port") {
+        put("stop", r.maxX - 0.7, r.minZ + 0.7, 0);
+        put("stop", r.minX + 0.7, r.maxZ - 0.7, Math.PI);
+      }
+      if (b.district !== "port") {
+        // A bench with a bin beside it on the north curb, facing the road.
+        if (rnd() < 0.55) {
+          const x = r.minX + 8 + rnd() * Math.max(1, r.maxX - r.minX - 16);
+          put("bench", x, r.minZ + 1.0, 0);
+          put("bin", x + 2.2, r.minZ + 0.8, 0);
+        } else if (rnd() < 0.5) put("bin", r.minX + 10, r.minZ + 0.8, 0);
+        if (rnd() < 0.35) put("mailbox", r.minX + 0.9, r.minZ + 6 + rnd() * 4, -Math.PI / 2);
+        // Parking meters every few metres along the east curb where there are shops.
+        if (busy) for (let z = r.minZ + 6; z < r.maxZ - 6; z += 6.5) put("meter", r.maxX - 0.5, z, Math.PI / 2);
+        if (b.district === "downtown" && rnd() < 0.3) put("booth", r.minX + 0.9, r.maxZ - 7, -Math.PI / 2);
+      }
       // Dumpsters and parked cars along the alley walls, clear of the driving line.
       if (b.alley) {
         const a = b.alley;
         put("dumpster", a.minX + 1, a.minZ + 8 + rnd() * 6, Math.PI / 2);
-        if (rnd() < 0.6) put(rnd() < 0.5 ? "pickup" : "wagon", a.maxX - 1.1, a.maxZ - 8 - rnd() * 8, Math.PI / 2);
+        const roll = rnd();
+        if (roll < 0.6) put(roll < 0.25 ? "pickup" : roll < 0.45 ? "wagon" : "van", a.maxX - 1.3, a.maxZ - 9 - rnd() * 8, Math.PI / 2);
       }
     }
     for (const [kind, list] of place) instanced(units[propKinds.indexOf(kind)]!, list, group);

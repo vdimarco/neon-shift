@@ -9,7 +9,8 @@ import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
-import { Life, Particles, PersonMesh, makePerson, posePerson } from "./life";
+import { Life, Particles, PersonMesh, Walker, makePerson, posePerson } from "./life";
+import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
 import { radial } from "./textures";
 import { ROAD_TILE, WorldInfo, buildWorld, cutaway, makeRoad } from "./world";
 
@@ -125,6 +126,10 @@ export class Renderer {
   private stolenKey = "";
   /** The player on foot. */
   private person: PersonMesh;
+  /** The AI-made person for the player on foot, once the files load. */
+  private playerPed: Ped | null = null;
+  /** AI-made people standing in for the walkers nearest the camera. */
+  private pedPool: Ped[] = [];
   private roadblocks = new Map<string, THREE.Group>();
   private jobMarker: THREE.Group;
   private safeMarkers: THREE.Group[] = [];
@@ -324,6 +329,7 @@ export class Renderer {
     this.playerAlt = makeCar("alt");
     this.playerAlt.group.visible = false;
     this.scene.add(this.player.group, this.playerAlt.group);
+    loadPeds();
     this.person = makePerson();
     this.person.group.visible = false;
     this.scene.add(this.person.group);
@@ -547,6 +553,38 @@ export class Renderer {
     flashCar(mesh, this.time, phase, braking);
   }
 
+  /** Put the AI-made people on the walkers nearest the camera's focus. */
+  private syncPeds(dt: number) {
+    if (!pedsReady()) return;
+    const POOL = this.mobile ? 6 : 14;
+    while (this.pedPool.length < POOL) {
+      const ped = makePed(this.pedPool.length);
+      if (!ped) break;
+      this.pedPool.push(ped);
+      this.scene.add(ped.group);
+    }
+    const f = this.camTarget;
+    const near: Array<{ life: Life; i: number; w: Walker; d: number }> = [];
+    for (const ch of this.chunks.values()) {
+      ch.life.hidden.clear();
+      ch.life.walkers.forEach((w, i) => {
+        const d = (w.x - f.x) ** 2 + (w.z - f.z) ** 2;
+        if (d < 45 * 45) near.push({ life: ch.life, i, w, d });
+      });
+    }
+    near.sort((a, b) => a.d - b.d);
+    this.pedPool.forEach((ped, k) => {
+      const n = near[k];
+      ped.group.visible = !!n;
+      if (!n) return;
+      n.life.hidden.add(n.i);
+      ped.group.position.set(n.w.x, 0.3, n.w.z);
+      ped.group.rotation.y = n.w.yaw;
+      ped.group.scale.setScalar(n.w.height);
+      animatePed(ped, n.w.moving ? n.w.speed : 0, dt);
+    });
+  }
+
   private prune(map: Map<number, CarMesh>, live: Set<number>) {
     for (const [id, mesh] of map) {
       if (!live.has(id)) {
@@ -640,12 +678,19 @@ export class Renderer {
     // Headlights stay on the car, driven or not.
     this.headlight.position.set(v.pos.x + fx * 2, 1.4, v.pos.z + fz * 2);
     this.headlight.target.position.set(v.pos.x + fx * 25, 0, v.pos.z + fz * 25);
-    this.person.group.visible = game.onFoot;
+    if (!this.playerPed && pedsReady()) {
+      this.playerPed = makePed(0);
+      if (this.playerPed) this.scene.add(this.playerPed.group);
+    }
+    const body = this.playerPed ? this.playerPed.group : this.person.group;
+    this.person.group.visible = game.onFoot && !this.playerPed;
+    if (this.playerPed) this.playerPed.group.visible = game.onFoot;
     if (game.onFoot) {
-      // The model faces +z; heading 0 points along +x.
-      this.person.group.position.set(p.pos.x, 0.3, p.pos.z);
-      this.person.group.rotation.y = Math.PI / 2 - p.heading;
-      posePerson(this.person, speed, dt);
+      // The models face +z; heading 0 points along +x.
+      body.position.set(p.pos.x, 0.3, p.pos.z);
+      body.rotation.y = Math.PI / 2 - p.heading;
+      if (this.playerPed) animatePed(this.playerPed, speed, dt);
+      else posePerson(this.person, speed, dt);
     }
     const liveParked = new Set<number>();
     for (const pc of game.parked) {
@@ -780,6 +825,7 @@ export class Renderer {
       ch.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed }, this.camTarget);
     }
     this.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed }, this.camTarget);
+    this.syncPeds(dt);
 
     this.effects(game, dt);
     this.grade.uniforms.uTime.value = this.time % 10;

@@ -91,14 +91,15 @@ const lockQuality = params.get("q");
 if (lockQuality !== null) renderer.setLevel(Number(lockQuality));
 function watchFrameRate(dt: number) {
   if (document.hidden || lockQuality !== null) return;
-  if (dt > 1 / 40) slowFor += dt;
+  // Many phones hold 30 frames a second all the time; only step down below about 24.
+  if (dt > (mobile ? 1 / 24 : 1 / 40)) slowFor += dt;
   else slowFor = Math.max(0, slowFor - dt * 0.5);
-  if (dt < 1 / 58) fastFor += dt;
+  if (dt < (mobile ? 1 / 50 : 1 / 58)) fastFor += dt;
   else fastFor = 0;
-  if (slowFor > 3 && renderer.quality > 0) {
+  if (slowFor > (mobile ? 5 : 3) && renderer.quality > 0) {
     renderer.setLevel(renderer.quality - 1);
     slowFor = 0;
-  } else if (fastFor > 20 && renderer.quality < (mobile ? 1 : 2)) {
+  } else if (fastFor > (mobile ? 12 : 20) && renderer.quality < 2) {
     renderer.setLevel(renderer.quality + 1);
     fastFor = 0;
   }

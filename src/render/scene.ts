@@ -4,6 +4,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
@@ -202,7 +203,7 @@ export class Renderer {
   private wetRoad(mobile: boolean): Reflector {
     const road = this.road;
     const geo = road.geometry as THREE.PlaneGeometry;
-    const scale = mobile ? 0.35 : 0.5;
+    const scale = mobile ? 0.45 : 0.5;
     const r = new Reflector(geo, {
       textureWidth: Math.round(window.innerWidth * scale),
       textureHeight: Math.round(window.innerHeight * scale),
@@ -376,6 +377,11 @@ export class Renderer {
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(GradeShader);
     this.composer.addPass(this.grade);
+    // Phones draw without hardware antialiasing to save time; a cheap screen pass
+    // smooths the jagged edges that made the city look like a toy.
+    this.fxaa = new ShaderPass(FXAAShader);
+    this.fxaa.enabled = mobile;
+    this.composer.addPass(this.fxaa);
 
     // Tyre marks, snow spray and crash sparks.
     this.skids = new THREE.InstancedMesh(
@@ -393,6 +399,7 @@ export class Renderer {
 
   private mobile: boolean;
   private grade: ShaderPass;
+  private fxaa: ShaderPass;
   private level = 2;
   private skids: THREE.InstancedMesh;
   private skidNext = 0;
@@ -411,7 +418,8 @@ export class Renderer {
   /** Drop the picture quality a step to keep the frame rate up on weaker devices. */
   setLevel(level: number) {
     this.level = Math.max(0, Math.min(2, level));
-    this.grade.enabled = this.level >= 2;
+    // The colour grade is one cheap pass and carries most of the gritty, filmic look, so it stays on at every level.
+    this.grade.enabled = true;
     this.bloom.enabled = this.level >= 1;
     // Kept small: from behind the car a strong glow turned the headlights into one white blob.
     this.bloom.strength = this.level >= 2 ? 0.28 : 0.22;
@@ -526,9 +534,11 @@ export class Renderer {
 
   resize(w: number, h: number) {
     this.renderer.setSize(w, h, false);
-    const rs = (this.mobile ? 0.35 : 0.5) * Math.min(1.25, this.renderer.getPixelRatio());
+    const rs = (this.mobile ? 0.45 : 0.5) * Math.min(1.25, this.renderer.getPixelRatio());
     this.reflector.getRenderTarget().setSize(Math.max(64, Math.round(w * rs)), Math.max(64, Math.round(h * rs)));
     this.composer.setSize(w, h);
+    const pr = this.renderer.getPixelRatio();
+    this.fxaa.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
     this.bloom.resolution.set(w / 2, h / 2);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -829,7 +839,6 @@ export class Renderer {
 
     this.effects(game, dt);
     this.grade.uniforms.uTime.value = this.time % 10;
-    if (this.level === 0) this.renderer.render(this.scene, this.camera);
-    else this.composer.render(dt);
+    this.composer.render(dt);
   }
 }

@@ -18,18 +18,23 @@ interface Source {
   clip: THREE.AnimationClip | null;
 }
 
+/** Kept in file order, so the player is always the same person. */
 const sources: Source[] = [];
+const slots: Array<Source | undefined> = [];
 let asked = false;
 
 export function loadPeds(): void {
   if (asked || typeof document === "undefined") return;
   asked = true;
   const loader = new GLTFLoader();
-  for (const file of FILES) {
+  FILES.forEach((file, k) => {
     const url = `${import.meta.env.BASE_URL}models/${file}`;
-    const done = (g: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }) => sources.push(fit(g.scene, g.animations[0] ?? null));
+    const done = (g: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }) => {
+      slots[k] = fit(g.scene, g.animations[0] ?? null);
+      sources.splice(0, sources.length, ...slots.filter((x): x is Source => !!x));
+    };
     loader.load(url, done, undefined, () => loader.load(url.replace(/\.glb$/, ".gltf.json"), done, undefined, () => undefined));
-  }
+  });
 }
 
 export const pedsReady = () => sources.length > 0;

@@ -60,8 +60,18 @@ function toUnit(scene: THREE.Object3D, windows?: { file: string; seed: number })
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
     const mat = Array.isArray(m.material) ? m.material[0] : m.material;
-    const g = m.geometry.clone().applyMatrix4(m.matrixWorld).applyMatrix4(fit);
+    const g = m.geometry.clone();
     for (const name of Object.keys(g.attributes)) if (!["position", "normal", "uv"].includes(name)) g.deleteAttribute(name);
+    // Shrunk models store positions as normalised 16-bit numbers, which cannot hold
+    // world coordinates: turn every attribute into plain floats before moving it.
+    for (const name of Object.keys(g.attributes)) {
+      const a = g.getAttribute(name) as THREE.BufferAttribute;
+      if (a.array instanceof Float32Array && !a.normalized) continue;
+      const out = new Float32Array(a.count * a.itemSize);
+      for (let i = 0; i < a.count; i++) for (let k = 0; k < a.itemSize; k++) out[i * a.itemSize + k] = a.getComponent(i, k);
+      g.setAttribute(name, new THREE.BufferAttribute(out, a.itemSize));
+    }
+    g.applyMatrix4(m.matrixWorld).applyMatrix4(fit);
     if (!g.getAttribute("normal")) g.computeVertexNormals();
     const list = byMat.get(mat) ?? [];
     list.push(g.index ? g.toNonIndexed() : g);
@@ -272,17 +282,18 @@ export function loadCityModels(city: City, world: WorldInfo): void {
       // Corners: traffic lights where the city is busy, stop signs on the quiet streets.
       const busy = b.district === "downtown" || (b.district === "residential" && (b.ix + b.iz) % 3 === 0);
       if (busy) {
-        put("signal", r.minX + 0.7, r.minZ + 0.7, Math.PI / 4);
-        put("signal", r.maxX - 0.7, r.maxZ - 0.7, (Math.PI * 5) / 4);
+        // The new models face +z; turn each one to face the crossing.
+        put("signal", r.minX + 0.7, r.minZ + 0.7, (Math.PI * 5) / 4);
+        put("signal", r.maxX - 0.7, r.maxZ - 0.7, Math.PI / 4);
       } else if (b.district !== "port") {
-        put("stop", r.maxX - 0.7, r.minZ + 0.7, 0);
-        put("stop", r.minX + 0.7, r.maxZ - 0.7, Math.PI);
+        put("stop", r.maxX - 0.7, r.minZ + 0.7, Math.PI);
+        put("stop", r.minX + 0.7, r.maxZ - 0.7, 0);
       }
       if (b.district !== "port") {
         // A bench with a bin beside it on the north curb, facing the road.
         if (rnd() < 0.55) {
           const x = r.minX + 8 + rnd() * Math.max(1, r.maxX - r.minX - 16);
-          put("bench", x, r.minZ + 1.0, 0);
+          put("bench", x, r.minZ + 1.0, Math.PI);
           put("bin", x + 2.2, r.minZ + 0.8, 0);
         } else if (rnd() < 0.5) put("bin", r.minX + 10, r.minZ + 0.8, 0);
         if (rnd() < 0.35) put("mailbox", r.minX + 0.9, r.minZ + 6 + rnd() * 4, -Math.PI / 2);

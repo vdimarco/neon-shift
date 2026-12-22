@@ -1,5 +1,5 @@
-import { Rng } from "../core/rng";
-import { Rect, Vec2, dist, inRect, segmentHitsRect } from "../core/math";
+import { Rng } from "../core/rng.js";
+import { type Rect, type Vec2, dist, inRect, segmentHitsRect } from "../core/math.js";
 
 export type District = "downtown" | "port" | "ravine" | "residential";
 

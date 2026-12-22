@@ -10,8 +10,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import { MOVE_COST, tacticsForNight, type DispatchMove, type DispatchView } from "../src/sim/dispatcher";
-import { parseDecision } from "../src/sim/remoteDispatcher";
+import { MOVE_COST, tacticsForNight, type DispatchMove, type DispatchView } from "../src/sim/dispatcher.js";
+import { parseDecision } from "../src/sim/remoteDispatcher.js";
 
 export const DEFAULT_MODEL = "claude-opus-5-5";
 const MAX_BODY_BYTES = 16_000;

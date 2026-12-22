@@ -1,6 +1,6 @@
-import { City, windowOrigin } from "../city/city";
-import type { Vec2 } from "../core/math";
-import { DispatchDecision, DispatchMove, DispatchView, Dispatcher } from "./dispatcher";
+import { type City, windowOrigin } from "../city/city.js";
+import type { Vec2 } from "../core/math.js";
+import type { DispatchDecision, DispatchMove, DispatchView, Dispatcher } from "./dispatcher.js";
 
 const KINDS = new Set(["send", "roadblock", "heli", "search", "hold"]);
 

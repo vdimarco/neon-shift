@@ -1,6 +1,6 @@
 import { City, crossStreets, windowOrigin } from "../city/city";
-import { dist } from "../core/math";
-import { Game, NIGHTS } from "../sim/game";
+import { dist, len as len2 } from "../core/math";
+import { EXIT_SPEED, Game, NIGHTS } from "../sim/game";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -110,7 +110,9 @@ export class Hud {
           ? "F: take this car"
           : "F: get in"
         : "On foot · find a car"
-      : "";
+      : game.phase !== "robbing" && len2(game.player.vel) <= EXIT_SPEED
+        ? "F: get out"
+        : "";
     $("carhint").textContent = hint;
     const btn = $("carbtn");
     btn.textContent = game.onFoot ? (near?.traffic ? "TAKE" : "GET IN") : "EXIT";

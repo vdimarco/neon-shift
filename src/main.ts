@@ -127,6 +127,7 @@ function frame(now: number) {
     acc -= STEP;
   }
 
+  for (const hit of renderer.takePedHits()) if (hit.player) game.pedestrianHit(hit.speed);
   for (const ev of game.events.splice(0)) {
     if (ev.type === "message") hud.toast(ev.text);
     if (ev.type === "radio") {

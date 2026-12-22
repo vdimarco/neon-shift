@@ -10,7 +10,7 @@ import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
-import { Life, Particles, PersonMesh, Walker, makePerson, posePerson } from "./life";
+import { Life, Mover, Particles, PedHit, PersonMesh, Walker, makePerson, posePerson } from "./life";
 import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
 import { radial } from "./textures";
 import { ROAD_TILE, WorldInfo, buildWorld, cutaway, makeRoad } from "./world";
@@ -412,6 +412,13 @@ export class Renderer {
   private sparkVel = new Float32Array(SPARKS * 3);
   private sparkLife = new Float32Array(SPARKS);
   private shake = 0;
+  /** People knocked down since the game last asked. */
+  private pedHits: PedHit[] = [];
+
+  /** The people cars hit since the last call. */
+  takePedHits(): PedHit[] {
+    return this.pedHits.splice(0);
+  }
   private tmpM = new THREE.Matrix4();
   private tmpQ = new THREE.Quaternion();
 
@@ -578,6 +585,7 @@ export class Renderer {
     for (const ch of this.chunks.values()) {
       ch.life.hidden.clear();
       ch.life.walkers.forEach((w, i) => {
+        if (w.fly) return;
         const d = (w.x - f.x) ** 2 + (w.z - f.z) ** 2;
         if (d < 45 * 45) near.push({ life: ch.life, i, w, d });
       });
@@ -830,11 +838,18 @@ export class Renderer {
     const tile = ROAD_TILE;
     this.road.position.set(Math.round(p.pos.x / tile) * tile, 0, Math.round(p.pos.z / tile) * tile);
     this.reflector.position.copy(this.road.position);
+    // Every moving car can knock a person flying.
+    const movers: Mover[] = [];
+    const add = (c: { pos: { x: number; z: number }; vel: { x: number; z: number }; heading: number }, player = false) =>
+      movers.push({ x: c.pos.x, z: c.pos.z, vx: c.vel.x, vz: c.vel.z, heading: c.heading, player });
+    if (!game.onFoot) add(p, true);
+    for (const t of game.traffic.cars) add(t.car);
+    for (const u of game.units) add(u.car);
     for (const ch of this.chunks.values()) {
       ch.world.update(this.time);
-      ch.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed }, this.camTarget);
+      this.pedHits.push(...ch.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed: game.onFoot ? 0 : speed }, this.camTarget, movers));
     }
-    this.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed }, this.camTarget);
+    this.pedHits.push(...this.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed: game.onFoot ? 0 : speed }, this.camTarget, movers));
     this.syncPeds(dt);
 
     this.effects(game, dt);

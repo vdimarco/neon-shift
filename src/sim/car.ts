@@ -10,7 +10,10 @@ export interface CarSpec {
   /** How fast sideways slide dies out, per second. Higher grips harder. */
   grip: number;
   handbrakeGrip: number;
+  /** Half the car's width: the body is a capsule this round. */
   radius: number;
+  /** Half the distance between the front and rear ends of the capsule's core. */
+  half: number;
 }
 
 export const PLAYER_CAR: CarSpec = {
@@ -21,7 +24,8 @@ export const PLAYER_CAR: CarSpec = {
   steerRate: 2.6,
   grip: 7,
   handbrakeGrip: 1.2,
-  radius: 1.7,
+  radius: 1.0,
+  half: 1.35,
 };
 
 export const POLICE_CAR: CarSpec = { ...PLAYER_CAR, maxSpeed: 31, accel: 15 };
@@ -98,45 +102,70 @@ export function stepCar(
   car.vel = { x: f.x * vf + l.x * vl, z: f.z * vf + l.z * vl };
   car.pos = { x: car.pos.x + car.vel.x * dt, z: car.pos.z + car.vel.z * dt };
 
-  return { impact: collide(car, spec.radius, city, extraObstacles) };
+  return { impact: collide(car, spec.radius, city, extraObstacles, spec.half) };
 }
 
-/** Push the car out of walls and kill the speed going into them. */
-export function collide(car: CarState, radius: number, city: City, extra: readonly Rect[]): number {
+/**
+ * Push the body out of walls and kill the speed going into them. A car is a
+ * capsule (three circles along its length), so its nose and tail touch walls
+ * where they really are, and a hit at one end turns the car a little.
+ */
+export function collide(car: CarState, radius: number, city: City, extra: readonly Rect[], half = 0): number {
   let impact = 0;
-  const rects: Rect[] = [];
-  for (const b of city.buildings) rects.push(b.rect);
-  for (const r of extra) rects.push(r);
-  for (const r of rects) {
-    if (car.pos.x < r.minX - radius || car.pos.x > r.maxX + radius) continue;
-    if (car.pos.z < r.minZ - radius || car.pos.z > r.maxZ + radius) continue;
-    const cx = clamp(car.pos.x, r.minX, r.maxX);
-    const cz = clamp(car.pos.z, r.minZ, r.maxZ);
-    let nx = car.pos.x - cx;
-    let nz = car.pos.z - cz;
-    let d = Math.hypot(nx, nz);
-    if (d >= radius) continue;
-    if (d < 1e-6) {
-      // Centre is inside the rect: push out the shortest way.
-      const pushes = [
-        { nx: -1, nz: 0, depth: car.pos.x - r.minX },
-        { nx: 1, nz: 0, depth: r.maxX - car.pos.x },
-        { nx: 0, nz: -1, depth: car.pos.z - r.minZ },
-        { nx: 0, nz: 1, depth: r.maxZ - car.pos.z },
-      ].sort((a, b) => a.depth - b.depth);
-      nx = pushes[0].nx;
-      nz = pushes[0].nz;
-      car.pos = { x: car.pos.x + nx * (pushes[0].depth + radius), z: car.pos.z + nz * (pushes[0].depth + radius) };
-    } else {
-      nx /= d;
-      nz /= d;
-      car.pos = { x: car.pos.x + nx * (radius - d), z: car.pos.z + nz * (radius - d) };
-    }
-    const into = car.vel.x * nx + car.vel.z * nz;
-    if (into < 0) {
-      impact = Math.max(impact, -into);
-      // Remove the speed into the wall and scrape a little off the rest.
-      car.vel = { x: (car.vel.x - into * nx) * 0.85, z: (car.vel.z - into * nz) * 0.85 };
+  // Keep only the rects near the whole car once, then test each end against them.
+  const reach = radius + half;
+  const near: Rect[] = [];
+  const keep = (r: Rect) => {
+    if (car.pos.x < r.minX - reach || car.pos.x > r.maxX + reach) return;
+    if (car.pos.z < r.minZ - reach || car.pos.z > r.maxZ + reach) return;
+    near.push(r);
+  };
+  for (const b of city.buildings) keep(b.rect);
+  for (const r of extra) keep(r);
+  if (near.length === 0) return 0;
+  const offsets = half > 0 ? [half, 0, -half] : [0];
+  for (const off of offsets) {
+    for (const r of near) {
+      const f = dirOf(car.heading);
+      const px = car.pos.x + f.x * off;
+      const pz = car.pos.z + f.z * off;
+      if (px < r.minX - radius || px > r.maxX + radius) continue;
+      if (pz < r.minZ - radius || pz > r.maxZ + radius) continue;
+      const cx = clamp(px, r.minX, r.maxX);
+      const cz = clamp(pz, r.minZ, r.maxZ);
+      let nx = px - cx;
+      let nz = pz - cz;
+      const d = Math.hypot(nx, nz);
+      if (d >= radius) continue;
+      let depth: number;
+      if (d < 1e-6) {
+        // Inside the rect: push out the shortest way.
+        const pushes = [
+          { nx: -1, nz: 0, depth: px - r.minX },
+          { nx: 1, nz: 0, depth: r.maxX - px },
+          { nx: 0, nz: -1, depth: pz - r.minZ },
+          { nx: 0, nz: 1, depth: r.maxZ - pz },
+        ].sort((a, b) => a.depth - b.depth);
+        nx = pushes[0].nx;
+        nz = pushes[0].nz;
+        depth = pushes[0].depth + radius;
+      } else {
+        nx /= d;
+        nz /= d;
+        depth = radius - d;
+      }
+      car.pos = { x: car.pos.x + nx * depth, z: car.pos.z + nz * depth };
+      const into = car.vel.x * nx + car.vel.z * nz;
+      if (into < 0) {
+        impact = Math.max(impact, -into);
+        // Remove the speed into the wall and scrape a little off the rest.
+        car.vel = { x: (car.vel.x - into * nx) * 0.85, z: (car.vel.z - into * nz) * 0.85 };
+        // An end that hits first swings the car round.
+        if (off !== 0) {
+          const torque = (f.x * off * nz - f.z * off * nx) / Math.max(0.5, Math.abs(off));
+          car.heading += clamp(torque * -into * 0.012, -0.2, 0.2);
+        }
+      }
     }
   }
   if (impact > 8) car.damage = Math.min(100, car.damage + (impact - 8) * 1.6);

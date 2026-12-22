@@ -89,6 +89,8 @@ export const SPRINT_SPEED = 7.5;
 export const PERSON_RADIUS = 0.45;
 /** How close a car must be to get in. */
 export const ENTER_RANGE = 5;
+/** Fastest you can jump out of a moving car, in m/s (about 32 km/h). */
+export const EXIT_SPEED = 9;
 
 /** Walk one step: turn on the spot, move along the nose, stop at walls. */
 export function stepFoot(body: CarState, input: CarInput, dt: number, city: City, extra: readonly Rect[]): void {
@@ -660,20 +662,24 @@ export class Game {
 
   private carCollisions() {
     const car = PLAYER_CAR.radius;
-    const bodies: Array<{ car: CarState; r: number; traffic?: TrafficCar; police?: boolean }> = [
-      { car: this.player, r: this.onFoot ? PERSON_RADIUS : car },
-      ...this.units.map((u) => ({ car: u.car, r: car, police: true })),
-      ...this.traffic.cars.map((t) => ({ car: t.car, r: car, traffic: t })),
-      ...this.parked.map((p) => ({ car: p.car, r: car })),
+    const half = PLAYER_CAR.half;
+    const bodies: Array<{ car: CarState; r: number; h: number; traffic?: TrafficCar; police?: boolean }> = [
+      { car: this.player, r: this.onFoot ? PERSON_RADIUS : car, h: this.onFoot ? 0 : half },
+      ...this.units.map((u) => ({ car: u.car, r: car, h: half, police: true })),
+      ...this.traffic.cars.map((t) => ({ car: t.car, r: car, h: half, traffic: t })),
+      ...this.parked.map((p) => ({ car: p.car, r: car, h: half })),
     ];
     for (let a = 0; a < bodies.length; a++) {
       for (let b = a + 1; b < bodies.length; b++) {
         const A = bodies[a].car;
         const B = bodies[b].car;
         const r = bodies[a].r + bodies[b].r;
-        const dx = B.pos.x - A.pos.x;
-        const dz = B.pos.z - A.pos.z;
-        if (Math.abs(dx) >= r || Math.abs(dz) >= r) continue;
+        const reach = r + bodies[a].h + bodies[b].h;
+        if (Math.abs(B.pos.x - A.pos.x) >= reach || Math.abs(B.pos.z - A.pos.z) >= reach) continue;
+        // Bodies are capsules: find the closest points of their two core lines.
+        const [pa, pb] = closestOnSegments(A, bodies[a].h, B, bodies[b].h);
+        const dx = pb.x - pa.x;
+        const dz = pb.z - pa.z;
         const d = Math.hypot(dx, dz);
         if (d >= r || d < 1e-6) continue;
         const nx = dx / d;
@@ -695,6 +701,9 @@ export class Game {
         }
         A.vel = { x: A.vel.x - nx * rel * 0.6, z: A.vel.z - nz * rel * 0.6 };
         B.vel = { x: B.vel.x + nx * rel * 0.6, z: B.vel.z + nz * rel * 0.6 };
+        // A hit off the middle of a car spins it, so side swipes and T-bones read as hits.
+        A.heading += spin(A, pa, -nx, -nz, rel);
+        B.heading += spin(B, pb, nx, nz, rel);
         if (rel > 5) {
           for (const body of [bodies[a], bodies[b]]) if (body.traffic) this.traffic.knock(body.traffic);
         }
@@ -712,6 +721,20 @@ export class Game {
           this.witness();
         }
       }
+    }
+  }
+
+  /** You knocked someone down. Bystanders call it in during a chase. */
+  pedestrianHit(speed: number) {
+    if (this.over) return;
+    this.events.push({ type: "crash", speed: Math.min(14, 6 + speed * 0.4) });
+    this.player.damage = Math.min(100, this.player.damage + 1 + speed * 0.1);
+    if (this.phase === "escape" && this.heat > 0 && !this.spotted && this.witnessCooldown <= 0) {
+      this.witnessCooldown = 10;
+      this.lastSeen = { ...this.player.pos };
+      this.lastSeenVel = { ...this.player.vel };
+      this.unseenFor = 0;
+      this.radio(`Dispatch, a caller reports a pedestrian struck at ${crossStreets(this.city, this.player.pos)}.`, "dispatch");
     }
   }
 
@@ -760,11 +783,13 @@ export class Game {
         this.say("The crew needs you at the wheel.");
         return;
       }
-      if (len(this.player.vel) > 6) {
+      if (len(this.player.vel) > EXIT_SPEED) {
         this.say("Slow down to get out.");
         return;
       }
       const c = this.player;
+      // You stamp on the brake as you jump out.
+      c.vel = { x: 0, z: 0 };
       // Step out on the driver's side, to the left of the nose.
       const side = { x: Math.cos(c.heading - Math.PI / 2), z: Math.sin(c.heading - Math.PI / 2) };
       this.parked.push({ id: this.nextParkedId++, car: c, look: this.ride.look, color: this.ride.color });
@@ -806,6 +831,52 @@ export class Game {
   speedKmh(): number {
     return Math.round(len(this.player.vel) * 3.6);
   }
+}
+
+/** Closest points between two bodies' core lines (each along its heading, `h` either side of its centre). */
+function closestOnSegments(A: CarState, ha: number, B: CarState, hb: number): [Vec2, Vec2] {
+  const fa = { x: Math.cos(A.heading) * ha, z: Math.sin(A.heading) * ha };
+  const fb = { x: Math.cos(B.heading) * hb, z: Math.sin(B.heading) * hb };
+  const p1 = { x: A.pos.x - fa.x, z: A.pos.z - fa.z };
+  const q1 = { x: B.pos.x - fb.x, z: B.pos.z - fb.z };
+  const d1 = { x: fa.x * 2, z: fa.z * 2 };
+  const d2 = { x: fb.x * 2, z: fb.z * 2 };
+  const r = { x: p1.x - q1.x, z: p1.z - q1.z };
+  const a = d1.x * d1.x + d1.z * d1.z;
+  const e = d2.x * d2.x + d2.z * d2.z;
+  const f = d2.x * r.x + d2.z * r.z;
+  let s = 0;
+  let t = 0;
+  if (a < 1e-9 && e < 1e-9) return [A.pos, B.pos];
+  if (a < 1e-9) t = clamp(f / e, 0, 1);
+  else {
+    const c = d1.x * r.x + d1.z * r.z;
+    if (e < 1e-9) s = clamp(-c / a, 0, 1);
+    else {
+      const b = d1.x * d2.x + d1.z * d2.z;
+      const den = a * e - b * b;
+      s = den > 1e-9 ? clamp((b * f - c * e) / den, 0, 1) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = clamp(-c / a, 0, 1);
+      } else if (t > 1) {
+        t = 1;
+        s = clamp((b - c) / a, 0, 1);
+      }
+    }
+  }
+  return [
+    { x: p1.x + d1.x * s, z: p1.z + d1.z * s },
+    { x: q1.x + d2.x * t, z: q1.z + d2.z * t },
+  ];
+}
+
+/** How far a push at `at` (direction n, closing speed rel) turns a car about its centre. */
+function spin(car: CarState, at: Vec2, nx: number, nz: number, rel: number): number {
+  const ox = at.x - car.pos.x;
+  const oz = at.z - car.pos.z;
+  return clamp((ox * nz - oz * nx) * rel * 0.01, -0.25, 0.25);
 }
 
 /** Move the campaign to the next night after a run ends. */

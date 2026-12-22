@@ -135,6 +135,48 @@ class Snow {
 
 // ---- People on the sidewalks.
 
+/** A person thrown by a car: where they are in the air, how they tumble, and how long they stay down. */
+export interface Fly {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  /** Tumble angle and rate, about an axis across the line of flight. */
+  roll: number;
+  spin: number;
+  axis: number;
+  bounces: number;
+  /** Seconds left lying in the road once they land. */
+  down: number;
+}
+
+/** A car near the sidewalks, for people to dodge or be hit by. */
+export interface Mover {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  heading: number;
+  /** True for the car the player drives. */
+  player?: boolean;
+}
+
+/** A person a car hit this frame. */
+export interface PedHit {
+  x: number;
+  z: number;
+  speed: number;
+  player: boolean;
+}
+
+const GRAVITY = 14;
+/** A car must be going this fast (m/s) to throw someone; slower cars just push past. */
+const THROW_SPEED = 3;
+/** Above this speed (m/s) people do not see the car in time to step aside. */
+const DODGE_LIMIT = 12;
+
 export interface Walker {
   rect: Rect;
   s: number;
@@ -149,6 +191,8 @@ export interface Walker {
   stride: number;
   /** True while walking this frame. */
   moving?: boolean;
+  /** Set while a car has knocked this person flying, then while they lie in the road. */
+  fly?: Fly;
   /** World position and heading this frame. */
   x: number;
   z: number;
@@ -223,6 +267,28 @@ let partsCache: ReturnType<typeof personParts> | null = null;
 const parts = () => (partsCache ??= personParts());
 
 /** How far legs and arms swing at a stride phase, from 0 (standing) to full walk. */
+/** The car whose body covers this spot and is going fast enough to throw a person. */
+function hitBy(cars: readonly Mover[], x: number, z: number): Mover | null {
+  for (const c of cars) {
+    const dx = x - c.x;
+    const dz = z - c.z;
+    if (dx * dx + dz * dz > 9) continue;
+    if (c.vx * c.vx + c.vz * c.vz < THROW_SPEED * THROW_SPEED) continue;
+    // Distance from the car's centre line, with the car about 2.7 m long and 1.8 m wide.
+    const fx = Math.cos(c.heading);
+    const fz = Math.sin(c.heading);
+    const along = Math.max(-1.35, Math.min(1.35, dx * fx + dz * fz));
+    const ox = dx - fx * along;
+    const oz = dz - fz * along;
+    if (ox * ox + oz * oz < 1.25 * 1.25) return c;
+  }
+  return null;
+}
+
+function perimeterLength(r: Rect) {
+  return 2 * (r.maxX - r.minX + (r.maxZ - r.minZ));
+}
+
 function swing(phase: number, amount: number) {
   const s = Math.sin(phase);
   return { leg: s * 0.55 * amount, arm: -s * 0.45 * amount, bob: Math.abs(Math.cos(phase)) * 0.04 * amount };
@@ -366,19 +432,55 @@ export class Life {
     for (const p of [this.steam.p, this.smoke.p, this.snow?.p]) if (p) p.mat.uniforms.uScale.value = px;
   }
 
-  update(dt: number, time: number, player: { x: number; z: number; speed: number }, focus: THREE.Vector3) {
+  update(
+    dt: number,
+    time: number,
+    player: { x: number; z: number; speed: number },
+    focus: THREE.Vector3,
+    cars: readonly Mover[] = [],
+  ): PedHit[] {
     const wind = 1.6 + Math.sin(time * 0.15) * 1.2;
     this.steam.update(dt, wind * 0.6, 0.28);
     this.smoke.update(dt, wind, 0.35);
     this.snow?.update(dt, time, wind, focus);
 
+    const hits: PedHit[] = [];
     for (let i = 0; i < this.walkers.length; i++) {
       const w = this.walkers[i];
+      if (w.fly) {
+        this.tumble(i, w, dt, time);
+        continue;
+      }
       const here = perimeterPoint(w.rect, w.s);
-      // Step back from a fast car, then carry on.
+      // Hit by a car? People are thrown in the line the car was going.
+      const hit = hitBy(cars, here.x + here.nx * w.dodge, here.z + here.nz * w.dodge);
+      if (hit) {
+        const sp = Math.hypot(hit.vx, hit.vz);
+        const lift = 3.5 + sp * 0.28;
+        const fx = here.x + here.nx * w.dodge;
+        const fz = here.z + here.nz * w.dodge;
+        w.fly = {
+          x: fx,
+          y: 0,
+          z: fz,
+          vx: hit.vx * 0.85 + (fx - hit.x) * 1.5,
+          vz: hit.vz * 0.85 + (fz - hit.z) * 1.5,
+          vy: Math.min(11, lift),
+          roll: 0,
+          spin: (6 + sp * 0.5) * (w.phase % 2 < 1 ? 1 : -1),
+          axis: Math.atan2(hit.vx, hit.vz),
+          bounces: 0,
+          down: 5,
+        };
+        w.moving = false;
+        hits.push({ x: fx, z: fz, speed: sp, player: !!hit.player });
+        this.tumble(i, w, dt, time);
+        continue;
+      }
+      // Step back from a car that is coming, if it is slow enough to see in time.
       const dx = here.x - player.x;
       const dz = here.z - player.z;
-      const near = dx * dx + dz * dz < 100 && player.speed > 4;
+      const near = dx * dx + dz * dz < 100 && player.speed > 4 && player.speed < DODGE_LIMIT;
       w.dodge += ((near ? 1.3 : 0) - w.dodge) * Math.min(1, dt * (near ? 8 : 1.5));
       if (near) w.pause = 0.6;
       if (w.pause > 0) w.pause -= dt;
@@ -411,6 +513,72 @@ export class Life {
       this.limb(this.arms, i * 2 + 1, SHOULDER_X, SHOULDER_Y, -sw.arm, 0.12);
     }
     for (const im of [this.torsos, this.heads, this.hats, this.legs, this.arms]) im.instanceMatrix.needsUpdate = true;
+    return hits;
+  }
+
+  /** Move a thrown person: up, over, down, a bounce and a slide, then a rest in the road and back to the sidewalk. */
+  private tumble(i: number, w: Walker, dt: number, time: number) {
+    const f = w.fly!;
+    const air = f.y > 0 || f.vy > 0;
+    if (air) {
+      f.vy -= GRAVITY * dt;
+      f.x += f.vx * dt;
+      f.z += f.vz * dt;
+      f.y += f.vy * dt;
+      f.roll += f.spin * dt;
+      if (f.y <= 0) {
+        f.y = 0;
+        if (f.bounces < 1 && f.vy < -3) {
+          // One bounce off the road, then they slide.
+          f.vy = -f.vy * 0.3;
+          f.vx *= 0.55;
+          f.vz *= 0.55;
+          f.spin *= 0.5;
+          f.bounces += 1;
+        } else {
+          f.vy = 0;
+        }
+      }
+    } else {
+      // Slide to a stop and lie flat.
+      const k = Math.max(0, 1 - dt * 4);
+      f.vx *= k;
+      f.vz *= k;
+      f.x += f.vx * dt;
+      f.z += f.vz * dt;
+      const flat = Math.PI / 2;
+      const target = Math.round((f.roll - flat) / Math.PI) * Math.PI + flat;
+      f.roll += (target - f.roll) * Math.min(1, dt * 8);
+      f.down -= dt;
+      if (f.down <= 0) {
+        // They limp off; someone new walks in on the far side of the block.
+        w.fly = undefined;
+        w.s += perimeterLength(w.rect) / 2;
+        w.dodge = 0;
+        w.pause = 1;
+      }
+    }
+    w.x = f.x;
+    w.z = f.z;
+    w.moving = false;
+    // Body: face along the axis, tumble about a line across it.
+    this.q.setFromAxisAngle(this.up, f.axis);
+    const tq = new THREE.Quaternion().setFromAxisAngle(this.v.set(1, 0, 0), f.roll);
+    this.q.multiply(tq);
+    w.yaw = f.axis;
+    this.one.setScalar(this.hidden.has(i) ? 0 : w.height);
+    // Lift the hips so a body lying flat rests on the road, not under it.
+    const lying = Math.abs(Math.sin(f.roll));
+    this.m.compose(this.v.set(f.x, 0.3 + f.y + lying * 0.12 - lying * 0.25, f.z), this.q, this.one);
+    this.torsos.setMatrixAt(i, this.m);
+    this.heads.setMatrixAt(i, this.m);
+    this.hats.setMatrixAt(i, this.m);
+    // Arms and legs flail in the air and go loose on the ground.
+    const flail = air ? Math.sin(time * 17 + w.phase * 5) * 0.9 : 0.15;
+    this.limb(this.legs, i * 2, -0.095, HIP_Y, flail * 0.6, -0.2);
+    this.limb(this.legs, i * 2 + 1, 0.095, HIP_Y, -flail * 0.6, 0.2);
+    this.limb(this.arms, i * 2, -SHOULDER_X, SHOULDER_Y, -1.2 + flail, -0.9);
+    this.limb(this.arms, i * 2 + 1, SHOULDER_X, SHOULDER_Y, -1.2 - flail, 0.9);
   }
 
   /** Place one limb: the body matrix, then the joint, then the swing about the joint. */

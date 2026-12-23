@@ -12,6 +12,8 @@ const SAVE_KEY = "night-shift-campaign-v1";
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get("seed") ?? 2027) || 2027;
 const dispatchUrl = (import.meta.env.VITE_DISPATCH_URL as string | undefined) ?? "";
+// The radio voice lives beside the dispatcher on the same server.
+const voiceUrl = (import.meta.env.VITE_VOICE_URL as string | undefined) ?? (dispatchUrl ? dispatchUrl.replace(/dispatch\/?$/, "voice") : "");
 
 function loadCampaign(): Campaign {
   try {
@@ -38,6 +40,7 @@ const renderer = new Renderer(canvas, city, mobile);
 const hud = new Hud(city);
 const input = new Input(window);
 const audio = new Audio();
+audio.voiceUrl = voiceUrl;
 let game: Game;
 let endShown = false;
 

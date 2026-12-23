@@ -29,6 +29,7 @@ export class Impact {
   private eNext = 0;
   private flash = new THREE.PointLight(0xffc890, 0, 26, 1.6);
   private smokeAcc = 0;
+  private lastStop = 0;
   /** Screen punch, 0 to 1, read by the colour grade. Decays fast. */
   punch = 0;
   /** Camera kick in metres along the hit, decays fast. */
@@ -83,11 +84,16 @@ export class Impact {
     }
     this.flash.position.set(at.x + dx * 2, 1.2, at.z + dz * 2);
     this.flash.intensity = Math.max(this.flash.intensity, 30 + k * 120);
-    this.punch = Math.min(1, this.punch + 0.35 + k * 0.65);
+    this.punch = Math.min(1, this.punch + (speed < 10 ? 0.1 : 0.35) + k * 0.65);
     this.kick.set(-dx * k * 1.4, k * 0.5, -dz * k * 1.4);
     this.fovKick = -4 - k * 6;
     navigator.vibrate?.(Math.round(40 + k * 160));
-    return 0.03 + k * 0.12;
+    // Only a real smash pauses the game, and not twice in quick succession,
+    // so scraping along a wall never stutters.
+    const now = performance.now();
+    if (speed < 14 || now - this.lastStop < 1500) return 0;
+    this.lastStop = now;
+    return 0.04 + k * 0.1;
   }
 
   /** Each frame: smoke from a damaged hood, embers from a wreck, and the decay of everything. */

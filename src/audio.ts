@@ -13,6 +13,12 @@ export class Audio {
   private voices: { desk: SpeechSynthesisVoice | null; field: SpeechSynthesisVoice | null } = { desk: null, field: null };
   /** 0 calm to 1 full chase: radio voices speed up and rise with it. */
   urgency = 0;
+  /** Where to ask for recorded radio lines (Gemini speech). Empty: browser speech only. */
+  voiceUrl = "";
+  private voiceFails = 0;
+  private voiceCache = new Map<string, AudioBuffer>();
+  private playing: AudioBufferSourceNode | null = null;
+  private sayId = 0;
 
   start() {
     if (this.ctx) return;
@@ -108,12 +114,80 @@ export class Audio {
    * call speeds up with the chase.
    */
   say(text: string) {
+    if (this.muted || !text) return;
+    const field = /^(dispatch|air one|unit|car \d)/i.test(text.trim());
+    const id = ++this.sayId;
+    if (this.voiceUrl && this.ctx && this.voiceFails < 2) {
+      this.sayRecorded(text, field ? "field" : "desk", id).catch(() => {
+        this.voiceFails++;
+        if (id === this.sayId) this.sayBrowser(text, field);
+      });
+      return;
+    }
+    this.sayBrowser(text, field);
+  }
+
+  /** Ask the server for the line in a real voice and play it through a radio. */
+  private async sayRecorded(text: string, speaker: "desk" | "field", id: number) {
+    const ctx = this.ctx!;
+    const key = `${speaker}|${Math.round(this.urgency * 2)}|${text}`;
+    let buf = this.voiceCache.get(key);
+    if (!buf) {
+      const res = await fetch(this.voiceUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text, speaker, urgency: this.urgency }),
+        signal: AbortSignal.timeout(4_500),
+      });
+      if (!res.ok) throw new Error(`voice ${res.status}`);
+      buf = await ctx.decodeAudioData(await res.arrayBuffer());
+      if (this.voiceCache.size > 60) this.voiceCache.clear();
+      this.voiceCache.set(key, buf);
+    }
+    this.voiceFails = 0;
+    // A newer line came in while this one loaded: drop this one.
+    if (id !== this.sayId || this.muted) return;
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    this.playing?.stop();
+    this.chirp(true);
+    this.static();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    // A radio: a narrow band, a little grit, squashed level.
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = 320;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 3300;
+    const grit = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i / 255) * 2 - 1;
+      curve[i] = Math.tanh(x * 2.2);
+    }
+    grit.curve = curve;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -22;
+    comp.ratio.value = 8;
+    const g = ctx.createGain();
+    g.gain.value = 0.9;
+    src.connect(hp).connect(lp).connect(grit).connect(comp).connect(g).connect(ctx.destination);
+    src.onended = () => {
+      if (this.playing === src) {
+        this.playing = null;
+        this.chirp(false);
+      }
+    };
+    this.playing = src;
+    src.start(ctx.currentTime + 0.12);
+  }
+
+  private sayBrowser(text: string, field: boolean) {
     if (this.muted || !("speechSynthesis" in window) || !text) return;
     speechSynthesis.cancel();
     this.chirp(true);
     this.static();
-    // Officers and callers talk to "Dispatch"; the desk talks to "All units".
-    const field = /^(dispatch|air one|unit|car \d)/i.test(text.trim());
     const voice = field ? this.voices.field : this.voices.desk;
     const base = field ? { rate: 1.12, pitch: 0.95 } : { rate: 1.02, pitch: 1.05 };
     const parts = text.match(/[^.!?]+[.!?]*/g)?.map((x) => x.trim()).filter(Boolean) ?? [text];

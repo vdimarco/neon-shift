@@ -426,8 +426,8 @@ export class Renderer {
     this.composer.addPass(this.scenePass);
     this.composer.addPass(this.taa);
     this.composer.addPass(this.blur);
-    // The film pipeline is on by default only in builds made with VITE_FILM_DEFAULT=1
-    // (the test page) until it is checked on real devices; ?film=1 or ?film=0 picks.
+    // Off on the live build until it runs smoothly on real devices. On in builds
+    // made with VITE_FILM_DEFAULT=1 (the test page); ?film=1 or ?film=0 picks.
     const q = location.search;
     const want = /[?&]film=1/.test(q) || (import.meta.env.VITE_FILM_DEFAULT === "1" && !/[?&]film=0/.test(q));
     this.film = want && filmSupported(this.renderer);
@@ -521,15 +521,17 @@ export class Renderer {
     this.taa.ao = this.level >= 2 ? 0.55 : 0;
     this.fxaa.enabled = this.level === 0 || !this.film;
     this.blur.enabled = this.film && this.level >= 1;
-    this.moon.castShadow = this.level >= 1;
-    this.renderer.shadowMap.enabled = this.level >= 1;
+    // Shadows draw the city a second time, so only the film pipeline at full quality has them.
+    const shadows = this.film && this.level >= 2;
+    this.moon.castShadow = shadows;
+    this.renderer.shadowMap.enabled = shadows;
     const sm = this.level >= 2 && !this.mobile ? 2048 : 1024;
     if (this.moon.shadow.mapSize.x !== sm) {
       this.moon.shadow.mapSize.set(sm, sm);
       this.moon.shadow.map?.dispose();
       this.moon.shadow.map = null;
     }
-    setDetail(this.level >= 1);
+    setDetail(this.film && this.level >= 1);
     this.frame.reset = true;
     // The road mirror renders the city a second time, so it goes first when frames run slow.
     this.reflectOn = this.level >= 1;
@@ -806,7 +808,7 @@ export class Renderer {
       this.moon.target.position.set(cx, 0, cz);
       this.moon.position.set(cx - 200, 400, cz - 150);
       this.moon.target.updateMatrixWorld();
-      this.renderer.shadowMap.needsUpdate = true;
+      if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
     }
     const v = game.vehicle;
     const fx = Math.cos(v.heading);

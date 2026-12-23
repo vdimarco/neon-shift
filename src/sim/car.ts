@@ -1,4 +1,4 @@
-import { type City, onIce } from "../city/city";
+import { type City, SKY_SLAB, onIce, skySlope, skySurface, skywayAt } from "../city/city";
 import { Rect, Vec2, clamp, dirOf, dot } from "../core/math";
 import { impulse } from "./street";
 import { gridToWorldVec, worldToGridVec } from "../core/warp";
@@ -43,6 +43,8 @@ export interface CarState {
   /** Height above the road and climb rate, for jumps. Zero on the ground. */
   y?: number;
   vy?: number;
+  /** Nose up (+) or down, in radians: from a ramp under the wheels or the climb in a jump. */
+  pitch?: number;
 }
 
 const GRAVITY = 24;
@@ -90,18 +92,21 @@ export function stepCar(
 
   // In the air: no grip, no steering, just a ballistic arc until the wheels land.
   let landed = 0;
-  if ((car.y ?? 0) > 0 || (car.vy ?? 0) > 0) {
+  if ((car.y ?? 0) > groundUnder(city, car) + 0.02 || (car.vy ?? 0) > 0) {
     car.vy = (car.vy ?? 0) - GRAVITY * dt;
     car.y = (car.y ?? 0) + car.vy * dt;
+    car.pitch = clamp((car.vy ?? 0) * 0.03, -0.35, 0.35);
     moveBy(car, dt);
     if (car.spin) car.heading += car.spin * dt;
-    if (car.y <= 0) {
+    const g = groundUnder(city, car);
+    if (car.y <= g) {
       landed = -car.vy;
-      car.y = 0;
+      car.y = g;
       car.vy = 0;
     } else {
       // High enough to clear barriers, rocks and parked cars.
-      return { impact: car.y > 1.6 ? collideWorld(car, spec.radius, city, [], spec.half, 3.5) : collideWorld(car, spec.radius, city, extraObstacles, spec.half) };
+      const hit = car.y > 1.6 ? collideWorld(car, spec.radius, city, [], spec.half, 3.5) : collideWorld(car, spec.radius, city, extraObstacles, spec.half);
+      return { impact: Math.max(hit, skyWalls(car, spec.radius, city)) };
     }
   }
   // A ramp under the wheels throws the car up, harder the faster it hits it.
@@ -149,7 +154,74 @@ export function stepCar(
   car.vel = { x: f.x * vf + l.x * vl, z: f.z * vf + l.z * vl };
   moveBy(car, dt);
 
-  return { impact: Math.max(landed > 6 ? landed * 0.8 : 0, collideWorld(car, spec.radius, city, extraObstacles, spec.half)) };
+  // Follow the road surface: up and down raised-road ramps, off the end into the air.
+  const g = groundUnder(city, car);
+  const y = car.y ?? 0;
+  if (g >= y - 0.5) car.y = g;
+  else car.vy = 0; // the road dropped away: fall from here next step
+  car.pitch = surfacePitch(city, car);
+  const up = (car.y ?? 0) > 1.6;
+  const hit = up ? collideWorld(car, spec.radius, city, [], spec.half, 3.5) : collideWorld(car, spec.radius, city, extraObstacles, spec.half);
+  return { impact: Math.max(landed > 6 ? landed * 0.8 : 0, hit, skyWalls(car, spec.radius, city)) };
+}
+
+/**
+ * The height a car at its current height would stand on: a raised road under
+ * it when it is on or just below the road surface (so it can drive up a
+ * ramp), else the street.
+ */
+export function groundUnder(city: City, car: CarState): number {
+  const at = skywayAt(city, car.pos);
+  if (!at) return 0;
+  const top = skySurface(at.s, at.t);
+  return (car.y ?? 0) >= top - 0.6 ? top : 0;
+}
+
+function surfacePitch(city: City, car: CarState): number {
+  const at = skywayAt(city, car.pos);
+  if (!at || (car.y ?? 0) < 0.05) return 0;
+  const along = at.s.ns ? { x: 0, z: 1 } : { x: 1, z: 0 };
+  const fg = worldToGridVec(car.pos, dirOf(car.heading));
+  const k = (fg.x * along.x + fg.z * along.z) / (Math.hypot(fg.x, fg.z) || 1);
+  return Math.atan(skySlope(at.s, at.t) * k);
+}
+
+/**
+ * Raised roads as solid things: the sides of a ramp are walls to a car beside
+ * it, the deck has rails, and a car under the deck passes freely. Works on the
+ * grid, like the other collisions. Returns the speed into the wall.
+ */
+export function skyWalls(car: CarState, radius: number, city: City): number {
+  const at = skywayAt(city, car.pos, radius);
+  if (!at) return 0;
+  const { s, lat } = at;
+  const top = skySurface(s, at.t);
+  const y = car.y ?? 0;
+  const vg = worldToGridVec(car.pos, car.vel);
+  const lateral = s.ns ? vg.x : vg.z;
+  const setLat = (v: number, vl: number) => {
+    if (s.ns) car.pos = { x: s.line + v, z: car.pos.z };
+    else car.pos = { x: car.pos.x, z: s.line + v };
+    car.vel = gridToWorldVec(car.pos, s.ns ? { x: vl, z: vg.z } : { x: vg.x, z: vl });
+  };
+  const onTop = Math.abs(lat) <= s.w / 2 && y >= top - 0.6;
+  if (onTop) {
+    // Rails along both edges, where the road is off the ground.
+    const edge = s.w / 2 - radius;
+    if (top > 0.4 && Math.abs(lat) > edge) {
+      const out = Math.sign(lat) * lateral;
+      setLat(Math.sign(lat) * edge, out > 0 ? -lateral * 0.25 : lateral);
+      return Math.max(0, out);
+    }
+    return 0;
+  }
+  // Beside or under it. Under the deck there is head room; a ramp is solid to the ground.
+  const bottom = top >= s.h - 0.01 ? s.h - SKY_SLAB : 0;
+  if (y + 1.5 <= bottom || top < 0.3) return 0;
+  const side = Math.sign(lat) || 1;
+  const out = -side * lateral;
+  setLat(side * (s.w / 2 + radius), out > 0 ? -lateral * 0.2 : lateral);
+  return Math.max(0, out);
 }
 
 /**

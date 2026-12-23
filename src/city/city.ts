@@ -54,6 +54,30 @@ export interface Ramp {
   dir: Vec2;
 }
 
+/**
+ * A raised road over one street: a ramp up past the first crossing, a deck
+ * over the next three crossings, and a ramp down. The street under it is
+ * closed to traffic (pillars run down its middle); cross streets pass under.
+ * Along runs z for a north-south one (ns) and x for an east-west one.
+ */
+export interface Skyway {
+  ns: boolean;
+  /** The street's centre line: x for ns, z for east-west. */
+  line: number;
+  /** Where the ramps start and end, along the street. */
+  t0: number;
+  t1: number;
+  /** Deck width, height and ramp length, in metres. */
+  w: number;
+  h: number;
+  ramp: number;
+}
+
+export const SKY_H = 6.5;
+export const SKY_W = 8;
+/** Thickness of the deck slab; under it there is room to drive. */
+export const SKY_SLAB = 0.9;
+
 export interface City {
   seed: number;
   /**
@@ -85,6 +109,9 @@ export interface City {
   /** Black ice: patches of road with almost no grip. */
   ice: Rect[];
   ramps: Ramp[];
+  /** Raised roads, and the pillars that hold up their decks. */
+  skyways: Skyway[];
+  pillars: Rect[];
 }
 
 /** Key of the road segment between two neighbouring intersections, the same either way round. */
@@ -200,6 +227,26 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
   const works: Works[] = [];
   const ice: Rect[] = [];
   const closedEdges = new Set<string>();
+  const skyways = skywaysFor(seed, i0, j0, n, step, roadWidth);
+  const pillars: Rect[] = [];
+  // The street under a raised road is closed, and has no other hazards.
+  const skyEdges = new Set<string>();
+  for (const sw of skyways) {
+    const line = Math.round((sw.line - roadWidth / 2) / step);
+    const a = Math.round((sw.t0 - roadWidth / 2 - 1 - roadWidth / 2) / step);
+    for (let k = a; k < a + 4; k++) skyEdges.add(sw.ns ? edgeKey({ i: line, j: k }, { i: line, j: k + 1 }) : edgeKey({ i: k, j: line }, { i: k + 1, j: line }));
+    // Pillars under the deck, in the middle of each block-long stretch, clear of the crossings.
+    for (let k = a + 1; k < a + 3 + 1; k++) {
+      const mid = (k + 0.5) * step + roadWidth / 2;
+      for (const off of [-12, 0, 12]) {
+        const t = mid + off;
+        if (t < sw.t0 + sw.ramp || t > sw.t1 - sw.ramp) continue;
+        const c = 0.7;
+        pillars.push(sw.ns ? { minX: sw.line - c, maxX: sw.line + c, minZ: t - c, maxZ: t + c } : { minX: t - c, maxX: t + c, minZ: sw.line - c, maxZ: sw.line + c });
+      }
+    }
+  }
+  for (const e of skyEdges) closedEdges.add(e);
 
   // Road segments: roadworks close some, black ice coats others, a few have ramps.
   // Each segment is decided from its own grid position, so windows agree.
@@ -209,6 +256,7 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
         // ns false: the segment from (i, j) east to (i + 1, j). ns true: from (i, j) south to (i, j + 1).
         if (!ns && i === i0 + n) continue;
         if (ns && j === j0 + n) continue;
+        if (skyEdges.has(edgeKey({ i, j }, ns ? { i, j: j + 1 } : { i: i + 1, j }))) continue;
         const h = unit(gridHash(seed, i, j, ns ? 41 : 43));
         const cx = ns ? i * step + roadWidth / 2 : (i + 0.5) * step + roadWidth / 2;
         const cz = ns ? (j + 0.5) * step + roadWidth / 2 : j * step + roadWidth / 2;
@@ -363,6 +411,8 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
     closedEdges,
     ice,
     ramps,
+    skyways,
+    pillars,
   };
   city.jobs = jobsForNight(city, 1);
   return city;
@@ -520,4 +570,69 @@ export function compassHeading(dx: number, dz: number): string {
   if (Math.abs(dx) < 0.5 && Math.abs(dz) < 0.5) return "nowhere";
   if (Math.abs(dx) > Math.abs(dz)) return dx > 0 ? "east" : "west";
   return dz > 0 ? "south" : "north";
+}
+
+/**
+ * The raised roads near a window. Each street line is cut into stretches of
+ * six blocks, and a stretch gets a raised road from its hash, so every window
+ * agrees. East-west ones that would cross a north-south one are left out.
+ */
+function skywaysFor(seed: number, i0: number, j0: number, n: number, step: number, rw: number): Skyway[] {
+  const make = (ns: boolean, line: number, a: number): Skyway => {
+    const node = a * step + rw / 2;
+    return { ns, line: line * step + rw / 2, t0: node + rw / 2 + 1, t1: node + 4 * step - rw / 2 - 1, w: SKY_W, h: SKY_H, ramp: step - rw - 2 };
+  };
+  const startArea = (ns: boolean, line: number, a: number) =>
+    ns ? Math.abs(line - 4) <= 1 && a <= 1 && a + 4 >= -1 : Math.abs(line) <= 1 && a <= 5 && a + 4 >= 3;
+  const nsList: Array<{ line: number; a: number }> = [];
+  for (let i = i0 - 2; i <= i0 + n + 2; i++) {
+    for (let k = Math.floor((j0 - 6) / 6); k <= Math.floor((j0 + n + 6) / 6); k++) {
+      if (unit(gridHash(seed, i, k, 61)) >= 0.2) continue;
+      const a = 6 * k + 1;
+      if (startArea(true, i, a)) continue;
+      nsList.push({ line: i, a });
+    }
+  }
+  const out: Skyway[] = [];
+  const inWin = (ns: boolean, line: number, a: number) =>
+    ns ? line >= i0 - 1 && line <= i0 + n + 1 && a + 4 >= j0 - 1 && a <= j0 + n + 1 : line >= j0 - 1 && line <= j0 + n + 1 && a + 4 >= i0 - 1 && a <= i0 + n + 1;
+  for (const s of nsList) if (inWin(true, s.line, s.a)) out.push(make(true, s.line, s.a));
+  for (let j = j0 - 2; j <= j0 + n + 2; j++) {
+    for (let k = Math.floor((i0 - 9) / 6); k <= Math.floor((i0 + n + 6) / 6); k++) {
+      if (unit(gridHash(seed, j, k, 63)) >= 0.2) continue;
+      const a = 6 * k + 4;
+      if (startArea(false, j, a) || !inWin(false, j, a)) continue;
+      // Skip one that would meet a north-south raised road.
+      const hits = nsList.some((s) => s.line >= a && s.line <= a + 4 && j >= s.a && j <= s.a + 4);
+      if (!hits) out.push(make(false, j, a));
+    }
+  }
+  return out;
+}
+
+/** Where a point sits along a raised road: how far along, and how far off its centre line. */
+export function skyCoords(s: Skyway, p: Vec2): { t: number; lat: number } {
+  return s.ns ? { t: p.z, lat: p.x - s.line } : { t: p.x, lat: p.z - s.line };
+}
+
+/** Height of the road surface at a distance along a raised road. */
+export function skySurface(s: Skyway, t: number): number {
+  return s.h * Math.max(0, Math.min(1, (t - s.t0) / s.ramp, (s.t1 - t) / s.ramp));
+}
+
+/** Rise per metre along +t at t (for the car's nose pitch). */
+export function skySlope(s: Skyway, t: number): number {
+  if (t < s.t0 || t > s.t1) return 0;
+  if (t < s.t0 + s.ramp) return s.h / s.ramp;
+  if (t > s.t1 - s.ramp) return -s.h / s.ramp;
+  return 0;
+}
+
+/** The raised road whose footprint (widened by pad) holds p, if any. */
+export function skywayAt(city: Pick<City, "skyways">, p: Vec2, pad = 0): { s: Skyway; t: number; lat: number } | null {
+  for (const s of city.skyways ?? []) {
+    const c = skyCoords(s, p);
+    if (c.t >= s.t0 && c.t <= s.t1 && Math.abs(c.lat) <= s.w / 2 + pad) return { s, ...c };
+  }
+  return null;
 }

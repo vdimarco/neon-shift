@@ -690,7 +690,7 @@ export class Renderer {
     this.impact.setScale(px);
   }
 
-  private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number, car?: { y?: number; vy?: number }) {
+  private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number, car?: { y?: number; vy?: number; pitch?: number }) {
     let mesh = map.get(id);
     if (!mesh) {
       mesh = makeCar(look, color);
@@ -701,7 +701,8 @@ export class Renderer {
     mesh.group.position.set(w.x, car?.y ?? 0, w.z);
     mesh.group.rotation.y = -heading;
     // In the air the nose follows the arc.
-    mesh.group.rotation.z = (car?.y ?? 0) > 0 ? Math.max(-0.35, Math.min(0.35, (car?.vy ?? 0) * 0.03)) : 0;
+    // Nose follows a ramp or the arc of a jump.
+    mesh.group.rotation.z = car?.pitch ?? 0;
     applyModel(mesh);
     unwarp(mesh.group);
     flashCar(mesh, this.time, phase, braking);
@@ -841,7 +842,7 @@ export class Renderer {
     const fz = Math.sin(v.heading);
     if (active) {
       active.group.position.set(pw.x, p.y ?? 0, pw.z);
-      active.group.rotation.z = (p.y ?? 0) > 0 ? Math.max(-0.35, Math.min(0.35, (p.vy ?? 0) * 0.03)) : 0;
+      active.group.rotation.z = p.pitch ?? 0;
       active.group.rotation.y = -p.heading;
       const fwd = p.vel.x * fx + p.vel.z * fz;
       applyModel(active);
@@ -851,8 +852,9 @@ export class Renderer {
     }
     // Headlights stay on the car, driven or not.
     const vw = toWorld(v.pos);
-    this.headlight.position.set(vw.x + fx * 2, 1.4, vw.z + fz * 2);
-    this.headlight.target.position.set(vw.x + fx * 25, 0, vw.z + fz * 25);
+    const vy = v.y ?? 0;
+    this.headlight.position.set(vw.x + fx * 2, vy + 1.4, vw.z + fz * 2);
+    this.headlight.target.position.set(vw.x + fx * 25, vy, vw.z + fz * 25);
     if (!this.playerPed && pedsReady()) {
       this.playerPed = makePed(0);
       if (this.playerPed) this.scene.add(this.playerPed.group);
@@ -944,8 +946,10 @@ export class Renderer {
       const back = foot ? 5.2 * narrow : (13 + speed * 0.22) * narrow;
       const up = foot ? 2.7 * Math.sqrt(narrow) : (7.5 + speed * 0.1) * Math.sqrt(narrow);
       const ahead = foot ? 3 : 7 + speed * 0.35;
-      target = new THREE.Vector3(pw.x + cx * ahead, foot ? 1.5 : 1.2, pw.z + cz * ahead);
-      desired = new THREE.Vector3(pw.x - cx * back, up, pw.z - cz * back);
+      // Up on a raised road the camera rides up with the car.
+      const py = p.y ?? 0;
+      target = new THREE.Vector3(pw.x + cx * ahead, (foot ? 1.5 : 1.2) + py, pw.z + cz * ahead);
+      desired = new THREE.Vector3(pw.x - cx * back, up + py, pw.z - cz * back);
     } else {
       const look = 0.45 + Math.min(1, speed / 30) * 0.35;
       target = new THREE.Vector3(pw.x + p.vel.x * look, 0, pw.z + p.vel.z * look);
@@ -1002,8 +1006,9 @@ export class Renderer {
     this.reflector.position.copy(this.road.position);
     // Every moving car can knock a person flying.
     const movers: Mover[] = [];
-    const add = (c: { pos: { x: number; z: number }; vel: { x: number; z: number }; heading: number }, player = false) =>
-      movers.push({ x: c.pos.x, z: c.pos.z, vx: c.vel.x, vz: c.vel.z, heading: c.heading, player });
+    // A car up on a raised road (or in the air) passes over the people below.
+    const add = (c: { pos: { x: number; z: number }; vel: { x: number; z: number }; heading: number; y?: number }, player = false) =>
+      (c.y ?? 0) > 2 ? 0 : movers.push({ x: c.pos.x, z: c.pos.z, vx: c.vel.x, vz: c.vel.z, heading: c.heading, player });
     if (!game.onFoot) add(p, true);
     for (const t of game.traffic.cars) add(t.car);
     for (const u of game.units) add(u.car);

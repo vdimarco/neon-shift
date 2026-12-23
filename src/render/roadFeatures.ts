@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { City } from "../city/city";
+import { buildSkyways } from "./skyway";
 
 /**
  * What makes the streets more than a grid: curved park roads, roadworks that
@@ -152,6 +153,9 @@ export function buildRoadFeatures(city: City): THREE.Group {
     ramps.push(g);
   }
   if (ramps.length) group.add(new THREE.Mesh(mergeGeometries(ramps), rampMat));
+
+  // ---- Raised roads.
+  group.add(buildSkyways(city, mine));
 
   return group;
 }

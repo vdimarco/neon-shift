@@ -69,6 +69,19 @@ export class Hud {
       }
       ctx.stroke();
     }
+    // Raised roads: a pale band with dark edges over the street they cross.
+    for (const sw of this.city.skyways ?? []) {
+      const r = sw.ns
+        ? { minX: sw.line - sw.w / 2, maxX: sw.line + sw.w / 2, minZ: sw.t0, maxZ: sw.t1 }
+        : { minX: sw.t0, maxX: sw.t1, minZ: sw.line - sw.w / 2, maxZ: sw.line + sw.w / 2 };
+      ctx.fillStyle = "#6a7488";
+      fillRect(r);
+      ctx.strokeStyle = "#0b0e14";
+      ctx.lineWidth = Math.max(1, 0.8 * s);
+      ctx.beginPath();
+      bentRect(r, P, (x, y, k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.stroke();
+    }
     // Black ice, and roadworks that close a street.
     ctx.fillStyle = "rgba(150,200,240,0.45)";
     for (const r of this.city.ice) fillRect(r);

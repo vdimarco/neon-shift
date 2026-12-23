@@ -13,7 +13,7 @@ import {
 import { Rect, Vec2, angleTo, clamp, dist, len } from "../core/math";
 import { Rng } from "../core/rng";
 import { worldHeading } from "../core/warp";
-import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, stepCar } from "./car";
+import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, skyWalls, stepCar } from "./car";
 import {
   DispatchDecision,
   DispatchMove,
@@ -106,6 +106,7 @@ export function stepFoot(body: CarState, input: CarInput, dt: number, city: City
   moveBy(body, dt);
   const before = body.damage;
   collideWorld(body, PERSON_RADIUS, city, extra);
+  skyWalls(body, PERSON_RADIUS, city);
   body.damage = before;
 }
 
@@ -228,6 +229,7 @@ export class Game {
   obstacles(): Rect[] {
     const out = this.roadblocks.map((r) => r.rect);
     for (const w of this.city.works) out.push(w.rect);
+    for (const p of this.city.pillars ?? []) out.push(p);
     return out;
   }
 
@@ -351,7 +353,7 @@ export class Game {
     }
 
     // Busted: a police car is on you and you are not moving.
-    const near = this.units.some((u) => u.mode !== "leave" && dist(u.car.pos, this.player.pos) < 5.5);
+    const near = this.units.some((u) => u.mode !== "leave" && dist(u.car.pos, this.player.pos) < 5.5 && Math.abs((u.car.y ?? 0) - (this.player.y ?? 0)) < 2);
     // On foot there is no outrunning a car: once one is on you, they get out and grab you.
     if (near && (this.onFoot || Math.abs(forwardSpeed(this.player)) < 3)) this.bustTimer += this.onFoot ? dt * 1.6 : dt;
     else this.bustTimer = Math.max(0, this.bustTimer - dt * 2);
@@ -676,7 +678,8 @@ export class Game {
     const spec = PLAYER_CAR;
     const run = (car: CarState, player: boolean) => {
       const before = this.street.hits.length;
-      const impact = this.street.collide(car, spec.radius, spec.half);
+      // Up on a raised road or in the air, the street furniture is far below.
+      const impact = (car.y ?? 0) > 2 ? 0 : this.street.collide(car, spec.radius, spec.half);
       for (const hit of this.street.hits.splice(before)) this.events.push({ type: "street", hit, player });
       if (impact > 8) car.damage = Math.min(100, car.damage + (impact - 8) * 1.6);
       if (player && impact > 4) this.events.push({ type: "crash", speed: impact });
@@ -700,6 +703,8 @@ export class Game {
       for (let b = a + 1; b < bodies.length; b++) {
         const A = bodies[a].car;
         const B = bodies[b].car;
+        // One on a raised road, one under it: they do not touch.
+        if (Math.abs((A.y ?? 0) - (B.y ?? 0)) > 2) continue;
         const r = bodies[a].r + bodies[b].r;
         const reach = r + bodies[a].h + bodies[b].h;
         if (Math.abs(B.pos.x - A.pos.x) >= reach || Math.abs(B.pos.z - A.pos.z) >= reach) continue;

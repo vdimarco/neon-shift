@@ -282,6 +282,10 @@ export class Input {
       if (y && !this.padY) exit = true;
       this.padY = y;
     }
-    return { throttle, steer, handbrake, swap, exit };
+    // Touch play gets steering help, unless the player turned it off (?assist=0).
+    const assist = t.active && this.assistOn;
+    return { throttle, steer, handbrake, swap, exit, assist };
   }
+
+  assistOn = typeof location === "undefined" || new URLSearchParams(location.search).get("assist") !== "0";
 }

@@ -12,7 +12,7 @@ import {
 } from "../city/city";
 import { Rect, Vec2, angleTo, clamp, dist, len } from "../core/math";
 import { Rng } from "../core/rng";
-import { worldHeading } from "../core/warp";
+import { gridHeading, worldHeading } from "../core/warp";
 import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, openDoor, skyWalls, stepCar } from "./car";
 import {
   DispatchDecision,
@@ -73,6 +73,49 @@ export interface PlayerInput extends CarInput {
   swap: boolean;
   /** Get out of the car, or into the nearest car when on foot. */
   exit?: boolean;
+  /** Touch play: the car keeps to the street's bend and slides less. */
+  assist?: boolean;
+}
+
+/** Tyre grip for touch play, so the car slides less under a thumb. */
+const ASSIST_SPEC = { ...PLAYER_CAR, grip: PLAYER_CAR.grip * 1.35 };
+
+/**
+ * Steering help for touch play. When the thumb is near the middle and the car
+ * points roughly along the street, it steers the car along the street's bend
+ * and back toward the middle of the road. A firm push on the stick turns as
+ * usual, so it never fights a turn into a side street.
+ */
+export function assistSteer(city: City, car: CarState, steer: number): number {
+  const vf = forwardSpeed(car);
+  if (vf < 3) return steer;
+  const w = 1 - clamp(Math.abs(steer) / 0.35, 0, 1);
+  if (w <= 0) return steer;
+  const step = city.blockSize + city.roadWidth;
+  const rw = city.roadWidth;
+  const mod = (a: number) => ((a % step) + step) % step;
+  const onNS = mod(car.pos.x) < rw;
+  const onEW = mod(car.pos.z) < rw;
+  if (!onNS && !onEW) return steer;
+  const gh = gridHeading(car.pos, car.heading);
+  const g = { x: Math.cos(gh), z: Math.sin(gh) };
+  // The street the car points along, and how far it is from that street's middle.
+  let dir: Vec2;
+  let off: Vec2;
+  if (onNS && (!onEW || Math.abs(g.z) >= Math.abs(g.x))) {
+    dir = { x: 0, z: Math.sign(g.z) || 1 };
+    off = { x: Math.floor(car.pos.x / step) * step + rw / 2 - car.pos.x, z: 0 };
+  } else {
+    dir = { x: Math.sign(g.x) || 1, z: 0 };
+    off = { x: 0, z: Math.floor(car.pos.z / step) * step + rw / 2 - car.pos.z };
+  }
+  if (g.x * dir.x + g.z * dir.z < Math.cos(0.6)) return steer;
+  const pull = 0.5;
+  const aim = { x: dir.x * 20 + clamp(off.x, -4, 4) * pull * 2, z: dir.z * 20 + clamp(off.z, -4, 4) * pull * 2 };
+  const target = worldHeading(car.pos, aim);
+  let err = target - car.heading;
+  err = Math.atan2(Math.sin(err), Math.cos(err));
+  return steer + clamp(err * 2.4, -1, 1) * w;
 }
 
 /** What the player's car looks like: their own car, the swap car, or one taken off the street. */
@@ -242,7 +285,9 @@ export class Game {
     if (this.onFoot) {
       stepFoot(this.player, input, dt, this.city, this.obstacles());
     } else {
-      const res = stepCar(this.player, input, PLAYER_CAR, dt, this.city, this.obstacles());
+      const help = input.assist && !input.handbrake;
+      const drive = help ? { ...input, steer: assistSteer(this.city, this.player, input.steer) } : input;
+      const res = stepCar(this.player, drive, help ? ASSIST_SPEC : PLAYER_CAR, dt, this.city, this.obstacles());
       if (res.impact > 7) this.events.push({ type: "crash", speed: res.impact });
     }
     for (const p of this.parked) stepCar(p.car, { throttle: 0, steer: 0, handbrake: true }, PLAYER_CAR, dt, this.city, this.obstacles());

@@ -714,8 +714,23 @@ export class Game {
         const nz = dz / d;
         // A person is light: a car pushes them aside and does not slow.
         const share = a === 0 && this.onFoot ? 1 : 0.5;
+        const beforeA = A.pos;
         A.pos = { x: A.pos.x - nx * (r - d) * share, z: A.pos.z - nz * (r - d) * share };
-        B.pos = { x: B.pos.x + nx * (r - d) * (1 - share), z: B.pos.z + nz * (r - d) * (1 - share) };
+        let pushB = (r - d) * (1 - share);
+        if (a === 0 && this.onFoot) {
+          // Walls win: a person shoved into a building stays outside it, and
+          // the car takes the part of the shove the wall would not.
+          const vel = A.vel;
+          const damage = A.damage;
+          const spin = A.spin;
+          collide(A, PERSON_RADIUS, this.city, this.obstacles());
+          A.vel = vel;
+          A.damage = damage;
+          A.spin = spin;
+          const moved = -((A.pos.x - beforeA.x) * nx + (A.pos.z - beforeA.z) * nz);
+          pushB += Math.max(0, r - d - moved);
+        }
+        B.pos = { x: B.pos.x + nx * pushB, z: B.pos.z + nz * pushB };
         if (a === 0 && this.onFoot) {
           const rel = (A.vel.x - B.vel.x) * nx + (A.vel.z - B.vel.z) * nz;
           if (rel <= 0) continue;

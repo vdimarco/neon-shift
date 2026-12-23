@@ -544,6 +544,11 @@ export class Game {
         const c = nodePos(this.city, m.node);
         if (dist(c, this.player.pos) < 25) return false;
         const h = this.city.roadWidth / 2 - 0.5;
+        // A barrier cannot go up on top of a car already in the crossing: the
+        // car would be shoved out of the solid rect in one step.
+        const reach = h + PLAYER_CAR.radius + PLAYER_CAR.half;
+        const cars = [...this.traffic.cars.map((t) => t.car), ...this.units.map((u) => u.car), ...this.parked.map((p) => p.car)];
+        if (cars.some((car) => Math.abs(car.pos.x - c.x) < reach && Math.abs(car.pos.z - c.z) < reach)) return false;
         this.roadblocks.push({ node: m.node, rect: { minX: c.x - h, maxX: c.x + h, minZ: c.z - h, maxZ: c.z + h }, expires: this.time + 45 });
         return true;
       }

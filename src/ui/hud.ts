@@ -1,4 +1,4 @@
-import { gridHeading } from "../core/warp";
+import { gridHeading, toWorld } from "../core/warp";
 import { City, crossStreets, roadPath, windowOrigin } from "../city/city";
 import { dist, len as len2 } from "../core/math";
 import { EXIT_SPEED, Game, NIGHTS } from "../sim/game";
@@ -35,29 +35,47 @@ export class Hud {
     this.baseAt = `${this.city.i0},${this.city.j0}`;
     ctx.fillStyle = "#0e1320";
     ctx.fillRect(0, 0, c.width, c.height);
+    // Everything is drawn where the bent streets really are, not on the straight grid.
+    const P = (x: number, z: number) => {
+      const w = toWorld({ x, z });
+      return [(w.x - o.x) * s, (w.z - o.z) * s] as const;
+    };
+    const fillRect = (r: { minX: number; minZ: number; maxX: number; maxZ: number }) => {
+      ctx.beginPath();
+      bentRect(r, P, (x, y, k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fill();
+    };
     for (const b of this.city.blocks) {
       ctx.fillStyle = b.district === "ravine" ? "#20372b" : b.district === "downtown" ? "#2c3446" : b.district === "port" ? "#2a2c2e" : "#262a33";
-      ctx.fillRect((b.rect.minX - o.x) * s, (b.rect.minZ - o.z) * s, (b.rect.maxX - b.rect.minX) * s, (b.rect.maxZ - b.rect.minZ) * s);
+      fillRect(b.rect);
       if (b.alley) {
         ctx.fillStyle = "#3d4250";
-        ctx.fillRect((b.alley.minX - o.x) * s, (b.alley.minZ - o.z) * s, (b.alley.maxX - b.alley.minX) * s, (b.alley.maxZ - b.alley.minZ) * s);
+        fillRect(b.alley);
       }
     }
     // Curved park roads.
     ctx.strokeStyle = "#0e1320";
+    ctx.lineJoin = "round";
     for (const a of this.city.arcs) {
       ctx.lineWidth = a.w * s;
       ctx.beginPath();
-      ctx.arc((a.cx - o.x) * s, (a.cz - o.z) * s, a.r * s, a.a0, a.a1);
+      const n = Math.max(6, Math.ceil(((a.a1 - a.a0) * a.r) / 4));
+      for (let k = 0; k <= n; k++) {
+        const t = a.a0 + ((a.a1 - a.a0) * k) / n;
+        const [x, y] = P(a.cx + Math.cos(t) * a.r, a.cz + Math.sin(t) * a.r);
+        if (k) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      }
       ctx.stroke();
     }
     // Black ice, and roadworks that close a street.
     ctx.fillStyle = "rgba(150,200,240,0.45)";
-    for (const r of this.city.ice) ctx.fillRect((r.minX - o.x) * s, (r.minZ - o.z) * s, (r.maxX - r.minX) * s, (r.maxZ - r.minZ) * s);
+    for (const r of this.city.ice) fillRect(r);
     ctx.fillStyle = "#ff5a1a";
     for (const w of this.city.works) {
       const pad = 1.2;
-      ctx.fillRect((w.rect.minX - pad - o.x) * s, (w.rect.minZ - pad - o.z) * s, (w.rect.maxX - w.rect.minX + pad * 2) * s, (w.rect.maxZ - w.rect.minZ + pad * 2) * s);
+      fillRect({ minX: w.rect.minX - pad, minZ: w.rect.minZ - pad, maxX: w.rect.maxX + pad, maxZ: w.rect.maxZ + pad });
     }
   }
 
@@ -167,7 +185,10 @@ export class Hud {
     const p = game.player;
     // The map turns with the car: the way the car faces is always up, and the
     // car stays in the middle. Zoomed in, since it shows only the area round you.
-    this.miniHeading += wrap(gridHeading(p.pos, p.heading) - this.miniHeading) * 0.25;
+    // The map is drawn in the bent world, so it turns with the car's true heading.
+    this.miniHeading += wrap(p.heading - this.miniHeading) * 0.25;
+    const pw = toWorld(p.pos);
+    const W2 = (q: { x: number; z: number }) => toWorld(q);
     const zoom = 2.2;
     ctx.clearRect(0, 0, W, H);
     ctx.save();
@@ -179,7 +200,7 @@ export class Hud {
     ctx.translate(W / 2, H / 2);
     ctx.rotate(-Math.PI / 2 - this.miniHeading);
     ctx.scale(zoom, zoom);
-    ctx.translate(-p.pos.x * s, -p.pos.z * s);
+    ctx.translate(-pw.x * s, -pw.z * s);
     ctx.save();
     ctx.translate(o.x * s, o.z * s);
     ctx.drawImage(this.miniBase, 0, 0);
@@ -188,15 +209,17 @@ export class Hud {
     const rot = -Math.PI / 2 - this.miniHeading;
     const cr = Math.cos(rot);
     const sr = Math.sin(rot);
-    const toMap = (x: number, z: number) => {
-      const dx = (x - p.pos.x) * s * zoom;
-      const dz = (z - p.pos.z) * s * zoom;
+    const toMap = (gx: number, gz: number) => {
+      const w = W2({ x: gx, z: gz });
+      const dx = (w.x - pw.x) * s * zoom;
+      const dz = (w.z - pw.z) * s * zoom;
       return { x: W / 2 + dx * cr - dz * sr, y: H / 2 + dx * sr + dz * cr };
     };
-    const dot = (x: number, z: number, r: number, color: string) => {
+    const dot = (gx: number, gz: number, r: number, color: string) => {
+      const w = W2({ x: gx, z: gz });
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x * s, z * s, r / zoom, 0, Math.PI * 2);
+      ctx.arc(w.x * s, w.z * s, r / zoom, 0, Math.PI * 2);
       ctx.fill();
     };
     // GPS: a route along the streets to where you need to go next.
@@ -209,19 +232,27 @@ export class Hud {
         ctx.strokeStyle = c;
         ctx.lineWidth = w / zoom;
         ctx.beginPath();
-        route.forEach((q, k) => (k ? ctx.lineTo(q.x * s, q.z * s) : ctx.moveTo(q.x * s, q.z * s)));
+        bentLine(route, (x, z, k) => {
+          const w = W2({ x, z });
+          if (k) ctx.lineTo(w.x * s, w.z * s);
+          else ctx.moveTo(w.x * s, w.z * s);
+        });
         ctx.stroke();
       }
     }
     for (const r of game.roadblocks) {
       ctx.fillStyle = "#ff6a00";
-      ctx.fillRect(r.rect.minX * s, r.rect.minZ * s, (r.rect.maxX - r.rect.minX) * s, (r.rect.maxZ - r.rect.minZ) * s);
+      ctx.beginPath();
+      bentRect(r.rect, (x, z) => { const w = W2({ x, z }); return [w.x * s, w.z * s] as const; }, (x, y, k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fill();
     }
     if (game.heli) {
       ctx.strokeStyle = "rgba(255,255,220,0.8)";
       ctx.lineWidth = 1 / zoom;
       ctx.beginPath();
-      ctx.arc(game.heli.pos.x * s, game.heli.pos.z * s, 34 * s, 0, Math.PI * 2);
+      const hw = W2(game.heli.pos);
+      ctx.arc(hw.x * s, hw.z * s, 34 * s, 0, Math.PI * 2);
       ctx.stroke();
     }
     const blink = Math.floor(game.time * 6) % 2 === 0;
@@ -422,4 +453,30 @@ function star(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, co
   ctx.closePath();
   ctx.stroke();
   ctx.fill();
+}
+
+/** Walk a grid rectangle's edge in small steps, so the bend curves it. */
+function bentRect(r: { minX: number; minZ: number; maxX: number; maxZ: number }, P: (x: number, z: number) => readonly [number, number], to: (x: number, y: number, k: number) => void) {
+  const pts = [
+    { x: r.minX, z: r.minZ },
+    { x: r.maxX, z: r.minZ },
+    { x: r.maxX, z: r.maxZ },
+    { x: r.minX, z: r.maxZ },
+    { x: r.minX, z: r.minZ },
+  ];
+  bentLine(pts, (x, z, k) => {
+    const [px, py] = P(x, z);
+    to(px, py, k);
+  });
+}
+
+/** Walk a grid polyline in steps of at most 6 m. */
+function bentLine(pts: ReadonlyArray<{ x: number; z: number }>, to: (x: number, z: number, k: number) => void) {
+  let k = 0;
+  pts.forEach((q, i) => {
+    if (i === 0) return void to(q.x, q.z, k++);
+    const a = pts[i - 1];
+    const n = Math.max(1, Math.ceil(Math.hypot(q.x - a.x, q.z - a.z) / 6));
+    for (let j = 1; j <= n; j++) to(a.x + ((q.x - a.x) * j) / n, a.z + ((q.z - a.z) * j) / n, k++);
+  });
 }

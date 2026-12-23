@@ -9,7 +9,8 @@ import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
-import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
+import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar, setDoor } from "./cars";
+import { type CarState, doorOpen } from "../sim/car";
 import { loadCityModels } from "./models";
 import { Debris, isDown } from "./debris";
 import { CAR_LAYER, Frame, MotionBlurPass, ScenePass, TAAPass, endFrame, filmSupported, looksBroken } from "./post";
@@ -150,6 +151,68 @@ export class Renderer {
   private person: PersonMesh;
   /** The AI-made person for the player on foot, once the files load. */
   private playerPed: Ped | null = null;
+  /** The crew walking between the car and the job's building. */
+  private crew: Ped[] = [];
+  private gameTime = 0;
+
+  private swingDoors(mesh: CarMesh, car: CarState) {
+    for (const side of [-1, 1] as const) for (const rear of [false, true]) setDoor(mesh, side, rear, doorOpen(car, side, rear, this.gameTime));
+  }
+
+  /**
+   * At a job, two of the crew get out, walk to the building and go in; near
+   * the end they run back out and climb in, as the doors swing open for them.
+   */
+  private syncCrew(game: Game, dt: number) {
+    const plan = game.crewPlan;
+    if (!plan || !pedsReady()) {
+      for (const c of this.crew) c.group.visible = false;
+      return;
+    }
+    while (this.crew.length < 2) {
+      const ped = makePed(7 + this.crew.length * 3);
+      if (!ped) return;
+      this.crew.push(ped);
+      this.scene.add(ped.group);
+    }
+    const car = game.player;
+    const now = game.time;
+    const f = { x: Math.cos(car.heading), z: Math.sin(car.heading) };
+    // The far (kerb) side of the car is local +z: world (-sin, cos).
+    const kerb = { x: -f.z, z: f.x };
+    this.crew.forEach((ped, k) => {
+      const back = k === 0 ? 0.9 : -0.9;
+      const seat = { x: car.pos.x + f.x * back + kerb.x * 1.4, z: car.pos.z + f.z * back + kerb.z * 1.4 };
+      const door = { x: plan.door.x + (k ? 0.7 : -0.7), z: plan.door.z };
+      const goOut = 1.6 + k * 0.3;
+      const comeBack = 2.0 + k * 0.2;
+      let from: { x: number; z: number } | null = null;
+      let to = seat;
+      let t = 0;
+      if (now < plan.start + 0.3 + goOut) {
+        from = seat;
+        to = door;
+        t = (now - plan.start - 0.3 - k * 0.15) / goOut;
+      } else if (now > plan.end - comeBack) {
+        from = door;
+        to = seat;
+        t = (now - (plan.end - comeBack)) / (comeBack - 0.25);
+      }
+      if (!from || t < 0 || t > 1) {
+        ped.group.visible = false;
+        return;
+      }
+      ped.group.visible = true;
+      const x = from.x + (to.x - from.x) * t;
+      const z = from.z + (to.z - from.z) * t;
+      // People are drawn through the city bend, so they take grid positions.
+      ped.group.position.set(x, 0.3, z);
+      const dir = Math.atan2(to.z - from.z, to.x - from.x);
+      ped.group.rotation.y = Math.PI / 2 - dir;
+      const d = Math.hypot(to.x - from.x, to.z - from.z);
+      animatePed(ped, from === seat ? d / goOut : d / (comeBack - 0.25), dt);
+    });
+  }
   /** AI-made people standing in for the walkers nearest the camera. */
   private pedPool: Ped[] = [];
   private roadblocks = new Map<string, THREE.Group>();
@@ -690,7 +753,7 @@ export class Renderer {
     this.impact.setScale(px);
   }
 
-  private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number, car?: { y?: number; vy?: number; pitch?: number }) {
+  private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number, car?: CarState) {
     let mesh = map.get(id);
     if (!mesh) {
       mesh = makeCar(look, color);
@@ -704,6 +767,7 @@ export class Renderer {
     // Nose follows a ramp or the arc of a jump.
     mesh.group.rotation.z = car?.pitch ?? 0;
     applyModel(mesh);
+    if (car) this.swingDoors(mesh, car);
     unwarp(mesh.group);
     flashCar(mesh, this.time, phase, braking);
   }
@@ -799,6 +863,8 @@ export class Renderer {
 
   render(game: Game, dt: number) {
     this.time += dt;
+    this.gameTime = game.time;
+    this.syncCrew(game, dt);
     const p = game.player;
     const speed = Math.hypot(p.vel.x, p.vel.z);
 
@@ -846,6 +912,7 @@ export class Renderer {
       active.group.rotation.y = -p.heading;
       const fwd = p.vel.x * fx + p.vel.z * fz;
       applyModel(active);
+      this.swingDoors(active, p);
       unwarp(active.group);
       flashCar(active, this.time, 0, fwd < this.lastFwd - 0.05 || Math.abs(fwd) < 0.5);
       this.lastFwd = fwd;

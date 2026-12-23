@@ -45,6 +45,35 @@ export interface CarState {
   vy?: number;
   /** Nose up (+) or down, in radians: from a ramp under the wheels or the climb in a jump. */
   pitch?: number;
+  /** Doors that swing open for a moment: someone getting in or out. */
+  doors?: DoorSwing[];
+}
+
+/** A door on the driver's side (-1) or the other side (+1), front or rear, open from `at` for `hold` seconds. */
+export interface DoorSwing {
+  side: -1 | 1;
+  rear: boolean;
+  at: number;
+  hold: number;
+}
+
+/** Swing a door open now (game time `at`) and shut it again after `hold` seconds. */
+export function openDoor(car: CarState, side: -1 | 1, rear: boolean, at: number, hold: number) {
+  car.doors = (car.doors ?? []).filter((d) => at < d.at + d.hold + 0.6);
+  car.doors.push({ side, rear, at, hold });
+}
+
+/** How open a door is, 0 to 1, at game time `now`. */
+export function doorOpen(car: CarState, side: -1 | 1, rear: boolean, now: number): number {
+  let best = 0;
+  for (const d of car.doors ?? []) {
+    if (d.side !== side || d.rear !== rear) continue;
+    const t = now - d.at;
+    if (t < 0) continue;
+    const k = t < 0.25 ? t / 0.25 : t < 0.25 + d.hold ? 1 : 1 - (t - 0.25 - d.hold) / 0.3;
+    best = Math.max(best, Math.max(0, Math.min(1, k)));
+  }
+  return best;
 }
 
 const GRAVITY = 24;

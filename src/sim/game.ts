@@ -13,7 +13,7 @@ import {
 import { Rect, Vec2, angleTo, clamp, dist, len } from "../core/math";
 import { Rng } from "../core/rng";
 import { worldHeading } from "../core/warp";
-import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, skyWalls, stepCar } from "./car";
+import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, openDoor, skyWalls, stepCar } from "./car";
 import {
   DispatchDecision,
   DispatchMove,
@@ -274,24 +274,60 @@ export class Game {
     if (this.player.damage >= 100 && !this.over) this.end("wrecked");
   }
 
+  /**
+   * The crew's walk for the renderer: out of the car into the building at
+   * `start`, and back out at a run so they reach the car at `end`.
+   */
+  crewPlan: { door: Vec2; start: number; end: number } | null = null;
+  private crewBack = false;
+
   private stepDrive() {
     if (!this.job) return;
     if (!this.onFoot && dist(this.player.pos, this.job.pos) < ROB_RADIUS && Math.abs(forwardSpeed(this.player)) < 3) {
-      this.robTimer = 3 + this.job.risk;
+      this.robTimer = 4.5 + this.job.risk;
       this.setPhase("robbing");
-      this.say("Hold still. The crew is inside.");
+      this.say("Hold still. The crew is going in.");
+      // Two of the crew climb out on the kerb side and the back, and head for the door.
+      this.crewPlan = { door: this.buildingDoor(this.job.pos), start: this.time, end: this.time + this.robTimer };
+      this.crewBack = false;
+      openDoor(this.player, 1, false, this.time, 0.8);
+      openDoor(this.player, 1, true, this.time + 0.15, 0.8);
     }
+  }
+
+  /** The nearest building wall to a spot: where the crew goes in and comes out. */
+  private buildingDoor(p: Vec2): Vec2 {
+    let best: Vec2 = { x: p.x, z: p.z + 6 };
+    let bd = 22;
+    for (const b of this.city.buildings) {
+      if (b.height < 4) continue;
+      const q = { x: clamp(p.x, b.rect.minX, b.rect.maxX), z: clamp(p.z, b.rect.minZ, b.rect.maxZ) };
+      const d = dist(p, q);
+      if (d < bd) {
+        bd = d;
+        best = q;
+      }
+    }
+    return best;
   }
 
   private stepRobbing(dt: number) {
     if (!this.job) return;
     if (dist(this.player.pos, this.job.pos) > ROB_RADIUS + 2) {
       this.setPhase("drive");
+      this.crewPlan = null;
       this.say("You left the crew behind. Go back to the marker.");
       return;
     }
     this.robTimer -= dt;
+    // The crew comes running out; the doors open for them just before they reach the car.
+    if (!this.crewBack && this.robTimer < 0.8) {
+      this.crewBack = true;
+      openDoor(this.player, 1, false, this.time, 0.7);
+      openDoor(this.player, 1, true, this.time + 0.1, 0.7);
+    }
     if (this.robTimer <= 0) {
+      this.crewPlan = null;
       this.take = this.job.payout;
       this.heat = this.job.risk;
       this.lastSeen = { ...this.job.pos };
@@ -817,6 +853,7 @@ export class Game {
         this.say("The crew needs you at the wheel.");
         return;
       }
+      openDoor(this.player, -1, false, this.time, 0.45);
       if (len(this.player.vel) > EXIT_SPEED) {
         this.say("Slow down to get out.");
         return;
@@ -851,6 +888,7 @@ export class Game {
       this.stolen += 1;
       this.witness(true);
     }
+    openDoor(near.car, -1, false, this.time, 0.35);
     this.player = near.car;
     this.vehicle = near.car;
     this.onFoot = false;

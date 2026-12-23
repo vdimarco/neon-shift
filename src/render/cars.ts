@@ -18,6 +18,54 @@ export interface CarMesh {
   look?: CarLook;
   /** True once the AI-made model (if any) has replaced the built body. */
   modelled?: boolean;
+  /** Body colour, for the swinging door panels. */
+  color?: number;
+  /** Door panels, made the first time a door opens. */
+  doors?: Map<string, { hinge: THREE.Group; hole: THREE.Mesh }>;
+}
+
+const doorGlass = new THREE.MeshStandardMaterial({ color: 0x0b1018, roughness: 0.1, metalness: 0.8 });
+const doorHole = new THREE.MeshBasicMaterial({ color: 0x050608 });
+const doorInner = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.8 });
+const doorPanelMats = new Map<number, THREE.MeshStandardMaterial>();
+
+/**
+ * Swing a car's doors: 0 is shut, 1 is wide open. The built body has its doors
+ * painted on, so an open door is a separate panel on a hinge at its front edge,
+ * with a dark opening on the body behind it. Side -1 is the driver's (left).
+ */
+export function setDoor(c: CarMesh, side: -1 | 1, rear: boolean, amount: number) {
+  const key = `${side}${rear ? "r" : "f"}`;
+  let d = c.doors?.get(key);
+  if (!d && amount <= 0.01) return;
+  if (!d) {
+    const L = c.look === "van" || c.look === "plow" ? 5.0 : 4.5;
+    const W = 2.0;
+    const color = c.color ?? BODY[c.look ?? "sedan"];
+    let mat = doorPanelMats.get(color);
+    if (!mat) doorPanelMats.set(color, (mat = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.5 })));
+    const hinge = new THREE.Group();
+    const front = rear ? -L * 0.08 : L * 0.2;
+    hinge.position.set(front, 0, side * (W / 2 + 0.01));
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.62, 0.07), mat);
+    panel.position.set(-0.53, 0.8, side * 0.035);
+    const inner = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.58, 0.02), doorInner);
+    inner.position.set(-0.53, 0.8, -side * 0.01);
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.36, 0.04), doorGlass);
+    glass.position.set(-0.5, 1.3, side * 0.02);
+    hinge.add(panel, inner, glass);
+    const hole = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.0), doorHole);
+    hole.position.set(front - 0.53, 0.98, side * (W / 2 + 0.005));
+    hole.rotation.y = side > 0 ? 0 : Math.PI;
+    c.group.add(hinge, hole);
+    d = { hinge, hole };
+    (c.doors ??= new Map()).set(key, d);
+  }
+  const on = amount > 0.01;
+  d.hinge.visible = d.hole.visible = on;
+  // Ease out, about 65 degrees at full swing, away from the body.
+  const e = 1 - (1 - amount) * (1 - amount);
+  d.hinge.rotation.y = side * e * 1.15;
 }
 
 /**
@@ -141,6 +189,10 @@ function extrudeProfile(pts: Profile, width: number, bevel: number): THREE.Buffe
 
 /** A car, nose along +x, with lights that glow and a soft shadow. */
 export function makeCar(look: CarLook, color?: number): CarMesh {
+  return { ...makeCarBody(look, color), color };
+}
+
+function makeCarBody(look: CarLook, color?: number): CarMesh {
   const g = new THREE.Group();
   const van = look === "van";
   const plow = look === "plow";

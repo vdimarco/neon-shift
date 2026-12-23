@@ -121,7 +121,10 @@ body.tilting .tbtn.gas { grid-column: 1; grid-row: 1; }
   #heat { font-size: 18px; letter-spacing: 1px; }
   #status { font-size: 10px; }
   #swap { display: none !important; }
-  #minimap { width: 96px; height: 96px; top: calc(86px + env(safe-area-inset-top)); bottom: auto; right: calc(8px + env(safe-area-inset-right)); opacity: 0.9; }
+  /* Bottom left on phones, clear of the pedals and the top panels (V asked, Dec 23). */
+  #minimap { width: 124px; height: 124px; top: auto; bottom: calc(16px + env(safe-area-inset-bottom)); left: calc(10px + env(safe-area-inset-left)); right: auto; opacity: 0.95; }
+  body.touch:not(.steered) #stick { left: calc(10px + env(safe-area-inset-left)); bottom: calc(158px + env(safe-area-inset-bottom)); }
+  body.tilting #minimap { bottom: calc(112px + env(safe-area-inset-bottom)); }
   #hud-top-left .money { display: none; }
   #radio { left: calc(8px + env(safe-area-inset-left)); top: calc(84px + env(safe-area-inset-top)); bottom: auto; width: min(60vw, 360px); padding: 4px 8px; pointer-events: none; background: rgba(8,12,22,0.5); }
   .radio-head { display: none; }
@@ -137,12 +140,16 @@ body.tilting .tbtn.gas { grid-column: 1; grid-row: 1; }
   #jobs { grid-template-columns: 1fr; gap: 8px; margin: 10px 0; }
   .job { padding: 10px 12px; }
   .job-pay { font-size: 18px; margin: 2px 0; }
-  #soundbtn { top: auto; bottom: calc(118px + env(safe-area-inset-bottom)); left: calc(20px + env(safe-area-inset-left)); transform: none; width: 34px; height: 34px; font-size: 15px; }
+  #soundbtn { top: auto; bottom: calc(24px + env(safe-area-inset-bottom)); left: calc(144px + env(safe-area-inset-left)); transform: none; width: 34px; height: 34px; font-size: 15px; }
+  body.tilting #soundbtn { bottom: calc(112px + env(safe-area-inset-bottom)); }
 }
 /* Short landscape phones: jobs side by side again. */
 @media (max-height: 520px) and (min-width: 600px) {
   #jobs { grid-template-columns: repeat(3, 1fr); }
-  #minimap { left: calc(8px + env(safe-area-inset-left)); right: auto; top: calc(84px + env(safe-area-inset-top)); }
+  #minimap { width: 110px; height: 110px; left: calc(10px + env(safe-area-inset-left)); right: auto; top: auto; bottom: calc(12px + env(safe-area-inset-bottom)); }
+  body.touch:not(.steered) #stick { left: calc(132px + env(safe-area-inset-left)); bottom: calc(26px + env(safe-area-inset-bottom)); }
+  #soundbtn { left: calc(132px + env(safe-area-inset-left)); bottom: calc(104px + env(safe-area-inset-bottom)); }
+  body.tilting #minimap { bottom: calc(108px + env(safe-area-inset-bottom)); }
   #radio { left: 50%; transform: translateX(-50%); top: calc(8px + env(safe-area-inset-top)); width: min(42vw, 380px); }
   #toast { bottom: auto; top: 30%; }
   #swapbtn { bottom: calc(150px + env(safe-area-inset-bottom)); }

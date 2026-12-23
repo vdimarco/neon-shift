@@ -1,4 +1,4 @@
-import { City, crossStreets, windowOrigin } from "../city/city";
+import { City, crossStreets, roadPath, windowOrigin } from "../city/city";
 import { dist, len as len2 } from "../core/math";
 import { EXIT_SPEED, Game, NIGHTS } from "../sim/game";
 
@@ -41,6 +41,22 @@ export class Hud {
         ctx.fillStyle = "#3d4250";
         ctx.fillRect((b.alley.minX - o.x) * s, (b.alley.minZ - o.z) * s, (b.alley.maxX - b.alley.minX) * s, (b.alley.maxZ - b.alley.minZ) * s);
       }
+    }
+    // Curved park roads.
+    ctx.strokeStyle = "#0e1320";
+    for (const a of this.city.arcs) {
+      ctx.lineWidth = a.w * s;
+      ctx.beginPath();
+      ctx.arc((a.cx - o.x) * s, (a.cz - o.z) * s, a.r * s, a.a0, a.a1);
+      ctx.stroke();
+    }
+    // Black ice, and roadworks that close a street.
+    ctx.fillStyle = "rgba(150,200,240,0.45)";
+    for (const r of this.city.ice) ctx.fillRect((r.minX - o.x) * s, (r.minZ - o.z) * s, (r.maxX - r.minX) * s, (r.maxZ - r.minZ) * s);
+    ctx.fillStyle = "#ff5a1a";
+    for (const w of this.city.works) {
+      const pad = 1.2;
+      ctx.fillRect((w.rect.minX - pad - o.x) * s, (w.rect.minZ - pad - o.z) * s, (w.rect.maxX - w.rect.minX + pad * 2) * s, (w.rect.maxZ - w.rect.minZ + pad * 2) * s);
     }
   }
 
@@ -346,6 +362,13 @@ function wrap(a: number) {
  * way the car already faces, so the line does not tell you to turn round.
  */
 function gpsRoute(city: City, from: { x: number; z: number }, heading: number, to: { x: number; z: number }) {
+  // Follow the streets that are open: the route bends round roadworks.
+  const path = roadPath(city, from, to);
+  if (path.length > 1) return [{ x: from.x, z: from.z }, ...path];
+  return lRoute(city, from, heading, to);
+}
+
+function lRoute(city: City, from: { x: number; z: number }, heading: number, to: { x: number; z: number }) {
   const step = city.blockSize + city.roadWidth;
   const road = (v: number) => Math.round((v - city.roadWidth / 2) / step) * step + city.roadWidth / 2;
   const ax = road(from.x);

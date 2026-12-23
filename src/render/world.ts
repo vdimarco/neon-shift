@@ -758,12 +758,16 @@ export function buildWorld(city: City): WorldInfo {
 
   // ---- The ravine park: snowy pines, path lamps and one big lit tree.
   const ravine = city.blocks.filter((b) => b.district === "ravine");
+  // How far a point is from the edge of the nearest curved park road (negative: on it).
+  const arcGap = (x: number, z: number) =>
+    city.arcs.reduce((g, a) => Math.min(g, Math.abs(Math.hypot(x - a.cx, z - a.cz) - a.r) - a.w / 2), Infinity);
   const pines: THREE.Matrix4[] = [];
   for (const b of ravine) {
     for (let t = 0; t < 14; t++) {
       const x = b.rect.minX + 3 + rnd() * (b.rect.maxX - b.rect.minX - 6);
       const z = b.rect.minZ + 3 + rnd() * (b.rect.maxZ - b.rect.minZ - 6);
       const s = 0.7 + rnd() * 0.8;
+      if (arcGap(x, z) < 2.8 * s) continue;
       pines.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6), new THREE.Vector3(s, s, s)));
     }
   }
@@ -779,24 +783,34 @@ export function buildWorld(city: City): WorldInfo {
   group.add(pineMesh);
   if (ravine.length) {
     const mid = ravine[Math.floor(ravine.length / 2)];
-    const tx = (mid.rect.minX + mid.rect.maxX) / 2;
-    const tz = (mid.rect.minZ + mid.rect.maxZ) / 2;
-    const big = new THREE.Mesh(pineGeo.clone().scale(2.4, 2.4, 2.4), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }));
+    // Stand the big tree where it is clearest of the park roads.
+    const mx = (mid.rect.minX + mid.rect.maxX) / 2;
+    const mz = (mid.rect.minZ + mid.rect.maxZ) / 2;
+    let tx = mx;
+    let tz = mz;
+    for (const [ox, oz] of [[0, 0], [9, 9], [-9, -9], [9, -9], [-9, 9]]) {
+      if (arcGap(mx + ox, mz + oz) > arcGap(tx, tz)) {
+        tx = mx + ox;
+        tz = mz + oz;
+      }
+    }
+    const bigScale = Math.max(1.2, Math.min(2.4, arcGap(tx, tz) / 2.7));
+    const big = new THREE.Mesh(pineGeo.clone().scale(bigScale, bigScale, bigScale), new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }));
     big.position.set(tx, 0, tz);
     group.add(big);
     const lightsMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     lightsMat.toneMapped = false;
     const treeLights = new THREE.InstancedMesh(new THREE.SphereGeometry(0.18, 6, 4), lightsMat, 90);
     for (let k = 0; k < 90; k++) {
-      const h = 2 + (k / 90) * 15;
-      const r = 6.2 * (1 - h / 19) + 0.3;
+      const h = (2 + (k / 90) * 15) * (bigScale / 2.4);
+      const r = 6.2 * (bigScale / 2.4) * (1 - h / (19 * (bigScale / 2.4))) + 0.3;
       const a = k * 0.9;
       treeLights.setMatrixAt(k, m.makeTranslation(tx + Math.cos(a) * r, h, tz + Math.sin(a) * r));
       treeLights.setColorAt(k, bulbColors[k % bulbColors.length].clone().multiplyScalar(1.6));
     }
     group.add(treeLights);
     const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.9), lampMat);
-    star.position.set(tx, 19.5, tz);
+    star.position.set(tx, 19.5 * (bigScale / 2.4), tz);
     group.add(star);
     const glow = new THREE.Mesh(
       new THREE.PlaneGeometry(26, 26).rotateX(-Math.PI / 2),

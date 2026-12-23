@@ -1,4 +1,4 @@
-import type { City } from "../city/city";
+import { type City, onIce } from "../city/city";
 import { Rect, Vec2, clamp, dirOf, dot } from "../core/math";
 import { impulse } from "./street";
 
@@ -39,7 +39,14 @@ export interface CarState {
   damage: number;
   /** Turn rate a crash gave the car, rad/s. The tyres scrub it off. */
   spin?: number;
+  /** Height above the road and climb rate, for jumps. Zero on the ground. */
+  y?: number;
+  vy?: number;
 }
+
+const GRAVITY = 24;
+/** Grip on black ice, as a share of grip on snow. */
+export const ICE_GRIP = 0.18;
 
 export interface CarInput {
   throttle: number; // -1..1
@@ -80,6 +87,35 @@ export function stepCar(
   let vf = dot(car.vel, f);
   let vl = dot(car.vel, l);
 
+  // In the air: no grip, no steering, just a ballistic arc until the wheels land.
+  let landed = 0;
+  if ((car.y ?? 0) > 0 || (car.vy ?? 0) > 0) {
+    car.vy = (car.vy ?? 0) - GRAVITY * dt;
+    car.y = (car.y ?? 0) + car.vy * dt;
+    car.pos = { x: car.pos.x + car.vel.x * dt, z: car.pos.z + car.vel.z * dt };
+    if (car.spin) car.heading += car.spin * dt;
+    if (car.y <= 0) {
+      landed = -car.vy;
+      car.y = 0;
+      car.vy = 0;
+    } else {
+      // High enough to clear barriers, rocks and parked cars.
+      return { impact: car.y > 1.6 ? collide(car, spec.radius, city, [], spec.half, 3.5) : collide(car, spec.radius, city, extraObstacles, spec.half) };
+    }
+  }
+  // A ramp under the wheels throws the car up, harder the faster it hits it.
+  if (city.ramps?.length) {
+    for (const r of city.ramps) {
+      if (car.pos.x < r.rect.minX || car.pos.x > r.rect.maxX || car.pos.z < r.rect.minZ || car.pos.z > r.rect.maxZ) continue;
+      const along = car.vel.x * r.dir.x + car.vel.z * r.dir.z;
+      if (along > 9) {
+        car.vy = Math.min(13, along * 0.45);
+        car.y = 0.05;
+      }
+      break;
+    }
+  }
+
   const throttle = clamp(input.throttle, -1, 1);
   if (throttle > 0) {
     vf += (vf < 0 ? spec.brake : spec.accel) * throttle * dt;
@@ -92,11 +128,12 @@ export function stepCar(
   if (input.handbrake) vf -= Math.sign(vf) * Math.min(Math.abs(vf), 9 * dt);
   vf = clamp(vf, -spec.reverseSpeed, spec.maxSpeed);
 
-  const grip = (input.handbrake ? spec.handbrakeGrip : spec.grip) * SNOW_GRIP;
+  const icy = city.ice?.length ? onIce(city, car.pos) : false;
+  const grip = (input.handbrake ? spec.handbrakeGrip : spec.grip) * SNOW_GRIP * (icy ? ICE_GRIP : 1);
   vl *= Math.exp(-grip * dt);
 
-  // Steering: none at a standstill, full at low speed, a little less when fast.
-  const speedFactor = clamp(Math.abs(vf) / 6, 0, 1) * (1 - 0.35 * clamp(Math.abs(vf) / spec.maxSpeed, 0, 1));
+  // Steering: none at a standstill, full at low speed, a little less when fast, and weak on ice.
+  const speedFactor = clamp(Math.abs(vf) / 6, 0, 1) * (1 - 0.35 * clamp(Math.abs(vf) / spec.maxSpeed, 0, 1)) * (icy ? 0.55 : 1);
   const steerBoost = input.handbrake ? 1.5 : 1;
   car.heading += clamp(input.steer, -1, 1) * spec.steerRate * speedFactor * steerBoost * Math.sign(vf || 1) * dt;
   // A crash can set the car spinning; the tyres scrub the spin off, faster with grip.
@@ -111,7 +148,7 @@ export function stepCar(
   car.vel = { x: f.x * vf + l.x * vl, z: f.z * vf + l.z * vl };
   car.pos = { x: car.pos.x + car.vel.x * dt, z: car.pos.z + car.vel.z * dt };
 
-  return { impact: collide(car, spec.radius, city, extraObstacles, spec.half) };
+  return { impact: Math.max(landed > 6 ? landed * 0.8 : 0, collide(car, spec.radius, city, extraObstacles, spec.half)) };
 }
 
 /**
@@ -119,7 +156,7 @@ export function stepCar(
  * capsule (three circles along its length), so its nose and tail touch walls
  * where they really are, and a hit at one end turns the car a little.
  */
-export function collide(car: CarState, radius: number, city: City, extra: readonly Rect[], half = 0): number {
+export function collide(car: CarState, radius: number, city: City, extra: readonly Rect[], half = 0, minHeight = 0): number {
   let impact = 0;
   // Keep only the rects near the whole car once, then test each end against them.
   const reach = radius + half;
@@ -129,7 +166,7 @@ export function collide(car: CarState, radius: number, city: City, extra: readon
     if (car.pos.z < r.minZ - reach || car.pos.z > r.maxZ + reach) return;
     near.push(r);
   };
-  for (const b of city.buildings) keep(b.rect);
+  for (const b of city.buildings) if (b.height >= minHeight) keep(b.rect);
   for (const r of extra) keep(r);
   if (near.length === 0) return 0;
   const offsets = half > 0 ? [half, 0, -half] : [0];

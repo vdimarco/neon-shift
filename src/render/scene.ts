@@ -14,6 +14,7 @@ import { CAR_LAYER, Frame, MotionBlurPass, ScenePass, TAAPass, endFrame, filmSup
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { installHeightFog, pbrify, setDetail } from "./pbr";
 import { Impact } from "./impact";
+import { beaconMat, buildRoadFeatures } from "./roadFeatures";
 import { Life, Mover, Particles, PedHit, PersonMesh, Walker, makePerson, posePerson } from "./life";
 import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
 import { radial } from "./textures";
@@ -191,7 +192,7 @@ export class Renderer {
       const life = new Life(world, (c.seed * 13 + w.i * 7919 + w.j * 104729) >>> 0, this.mobile ? 0.6 : 1, false);
       life.setScale(this.pointScale);
       const group = new THREE.Group();
-      group.add(world.group, life.group);
+      group.add(world.group, life.group, buildRoadFeatures(piece));
       pbrify(group);
       this.scene.add(group);
       this.chunks.set(`${w.i},${w.j}`, { group, world, life });
@@ -669,15 +670,17 @@ export class Renderer {
     this.impact.setScale(px);
   }
 
-  private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number) {
+  private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number, car?: { y?: number; vy?: number }) {
     let mesh = map.get(id);
     if (!mesh) {
       mesh = makeCar(look, color);
       map.set(id, mesh);
       this.scene.add(mesh.group);
     }
-    mesh.group.position.set(pos.x, 0, pos.z);
+    mesh.group.position.set(pos.x, car?.y ?? 0, pos.z);
     mesh.group.rotation.y = -heading;
+    // In the air the nose follows the arc.
+    mesh.group.rotation.z = (car?.y ?? 0) > 0 ? Math.max(-0.35, Math.min(0.35, (car?.vy ?? 0) * 0.03)) : 0;
     applyModel(mesh);
     flashCar(mesh, this.time, phase, braking);
   }
@@ -814,7 +817,8 @@ export class Renderer {
     const fx = Math.cos(v.heading);
     const fz = Math.sin(v.heading);
     if (active) {
-      active.group.position.set(p.pos.x, 0, p.pos.z);
+      active.group.position.set(p.pos.x, p.y ?? 0, p.pos.z);
+      active.group.rotation.z = (p.y ?? 0) > 0 ? Math.max(-0.35, Math.min(0.35, (p.vy ?? 0) * 0.03)) : 0;
       active.group.rotation.y = -p.heading;
       const fwd = p.vel.x * fx + p.vel.z * fz;
       applyModel(active);
@@ -842,7 +846,7 @@ export class Renderer {
     for (const pc of game.parked) {
       liveParked.add(pc.id);
       const pl: CarLook = pc.look === "player" ? "player" : pc.look === "alt" ? "alt" : TRAFFIC_LOOK[pc.look];
-      this.syncCar(this.parked, pc.id, pl, pc.look === "sedan" ? pc.color : undefined, pc.car.pos, pc.car.heading, false, pc.id);
+      this.syncCar(this.parked, pc.id, pl, pc.look === "sedan" ? pc.color : undefined, pc.car.pos, pc.car.heading, false, pc.id, pc.car);
     }
     this.prune(this.parked, liveParked);
 
@@ -850,13 +854,13 @@ export class Renderer {
     const livePolice = new Set<number>();
     for (const u of game.units) {
       livePolice.add(u.id);
-      this.syncCar(this.police, u.id, "police", undefined, u.car.pos, u.car.heading, false, u.id * 1.7);
+      this.syncCar(this.police, u.id, "police", undefined, u.car.pos, u.car.heading, false, u.id * 1.7, u.car);
     }
     this.prune(this.police, livePolice);
     const liveTraffic = new Set<number>();
     for (const t of game.traffic.cars) {
       liveTraffic.add(t.id);
-      this.syncCar(this.traffic, t.id, TRAFFIC_LOOK[t.kind], t.kind === "sedan" ? t.color : undefined, t.car.pos, t.car.heading, t.braking, t.id);
+      this.syncCar(this.traffic, t.id, TRAFFIC_LOOK[t.kind], t.kind === "sedan" ? t.color : undefined, t.car.pos, t.car.heading, t.braking, t.id, t.car);
     }
     this.prune(this.traffic, liveTraffic);
     this.syncRoadblocks(game);
@@ -985,6 +989,8 @@ export class Renderer {
 
     this.effects(game, dt);
     this.grade.uniforms.uTime.value = this.time % 10;
+    // Roadworks beacons blink.
+    beaconMat.emissiveIntensity = Math.sin(this.time * 7) > 0 ? 3.5 : 0.2;
     // A jump of the camera (a new night, a respawn) leaves no useful history.
     if (this.camPos.distanceToSquared(this.lastCam) > 30 * 30) this.frame.reset = true;
     this.lastCam.copy(this.camPos);

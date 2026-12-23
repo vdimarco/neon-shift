@@ -1,4 +1,4 @@
-import { City, Node, nodePos } from "../city/city";
+import { City, Node, edgeKey, nodePos } from "../city/city";
 import { Rect, Vec2, clamp, dist, wrapAngle } from "../core/math";
 import { Rng } from "../core/rng";
 import { CarInput, CarSpec, CarState, POLICE_CAR, newCar, stepCar } from "./car";
@@ -157,7 +157,9 @@ export class Traffic {
   }
 
   private nextNode(t: TrafficCar, closed: ReadonlySet<string>): Node {
-    const opts = neighbours(this.city, t.to).filter((n) => !same(n, t.from) && !closed.has(key(n)));
+    const opts = neighbours(this.city, t.to).filter(
+      (n) => !same(n, t.from) && !closed.has(key(n)) && !this.city.closedEdges.has(edgeKey(t.to, n)),
+    );
     if (!opts.length) return t.from;
     // Mostly go straight, sometimes turn.
     const u = edgeDir(this.city, t.from, t.to);
@@ -175,8 +177,8 @@ export class Traffic {
     let end = lanePoint(this.city, t.to, u);
     let toEnd = (end.x - c.pos.x) * u.x + (end.z - c.pos.z) * u.z;
 
-    // Roadblock ahead: turn round at once.
-    if (closed.has(key(t.to))) {
+    // Roadblock or roadworks ahead: turn round at once.
+    if (closed.has(key(t.to)) || this.city.closedEdges.has(edgeKey(t.from, t.to))) {
       [t.from, t.to] = [t.to, t.from];
       u = edgeDir(this.city, t.from, t.to);
       end = lanePoint(this.city, t.to, u);

@@ -1,4 +1,4 @@
-import type { City } from "../city/city";
+import { type City, buildingsOutsideWindow } from "../city/city";
 import { Rect, Vec2, clamp, dirOf, dot } from "../core/math";
 import { impulse } from "./street";
 
@@ -130,6 +130,7 @@ export function collide(car: CarState, radius: number, city: City, extra: readon
     near.push(r);
   };
   for (const b of city.buildings) keep(b.rect);
+  for (const b of buildingsOutsideWindow(city, car.pos, reach + radius)) keep(b.rect);
   for (const r of extra) keep(r);
   if (near.length === 0) return 0;
   const offsets = half > 0 ? [half, 0, -half] : [0];

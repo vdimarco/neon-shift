@@ -155,18 +155,10 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
 
   for (let iz = j0; iz < j0 + n; iz++) {
     for (let ix = i0; ix < i0 + n; ix++) {
-      const rng = new Rng(gridHash(seed, ix, iz));
-      const x0 = ix * step + roadWidth;
       const z0 = iz * step + roadWidth;
-      const rect: Rect = { minX: x0, maxX: x0 + blockSize, minZ: z0, maxZ: z0 + blockSize };
-      const district = districtAt(seed, ix, iz);
-
-      let alley: Rect | null = null;
-      if (district !== "ravine" && rng.chance(0.3)) {
-        const c = x0 + blockSize / 2;
-        alley = { minX: c - 3.5, maxX: c + 3.5, minZ: z0, maxZ: z0 + blockSize };
-      }
-      blocks.push({ ix, iz, rect, district, alley });
+      const { block, buildings: own } = generateBlock(seed, ix, iz, blockSize, roadWidth);
+      blocks.push(block);
+      buildings.push(...own);
 
       // One safehouse in every 3 by 3 patch of blocks, on the road beside a picked block.
       const ci = Math.floor(ix / 3);
@@ -174,57 +166,6 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
       const pick = gridHash(seed, ci, cj, 3) % 9;
       if (ix - ci * 3 === pick % 3 && iz - cj * 3 === Math.floor(pick / 3) && !(ix === 4 && iz === 0)) {
         safehouses.push({ x: ix * step + roadWidth / 2, z: z0 + blockSize / 2 });
-      }
-
-      if (district === "ravine") {
-        // Low rock outcrops in the park. Cars can weave between them.
-        const rocks = rng.int(2, 4);
-        for (let k = 0; k < rocks; k++) {
-          const w = rng.range(4, 8);
-          const d = rng.range(4, 8);
-          const cx = rng.range(x0 + 6, x0 + blockSize - 6);
-          const cz = rng.range(z0 + 6, z0 + blockSize - 6);
-          buildings.push({
-            rect: { minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 },
-            height: rng.range(1.5, 3),
-            district,
-          });
-        }
-        continue;
-      }
-
-      const margin = 3; // sidewalk
-      const inner: Rect = {
-        minX: x0 + margin,
-        maxX: x0 + blockSize - margin,
-        minZ: z0 + margin,
-        maxZ: z0 + blockSize - margin,
-      };
-      const parts: Rect[] = alley
-        ? [
-            { ...inner, maxX: alley.minX - 1 },
-            { ...inner, minX: alley.maxX + 1 },
-          ]
-        : [inner];
-      for (const part of parts) {
-        // Split each part into 1 or 2 lots along z.
-        const lots = rng.chance(0.5) ? 2 : 1;
-        const depth = (part.maxZ - part.minZ) / lots;
-        for (let l = 0; l < lots; l++) {
-          const lot: Rect = {
-            minX: part.minX,
-            maxX: part.maxX,
-            minZ: part.minZ + l * depth + (l > 0 ? 1 : 0),
-            maxZ: part.minZ + (l + 1) * depth,
-          };
-          const height =
-            district === "downtown"
-              ? rng.range(28, 70)
-              : district === "port"
-                ? rng.range(8, 14)
-                : rng.range(7, 18);
-          buildings.push({ rect: lot, height, district });
-        }
       }
     }
   }
@@ -249,6 +190,108 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
   };
   city.jobs = jobsForNight(city, 1);
   return city;
+}
+
+/** One block of the endless grid and its buildings, from the seed and its grid position alone. */
+function generateBlock(seed: number, ix: number, iz: number, blockSize: number, roadWidth: number): { block: Block; buildings: Building[] } {
+  const step = blockSize + roadWidth;
+  const buildings: Building[] = [];
+  const rng = new Rng(gridHash(seed, ix, iz));
+  const x0 = ix * step + roadWidth;
+  const z0 = iz * step + roadWidth;
+  const rect: Rect = { minX: x0, maxX: x0 + blockSize, minZ: z0, maxZ: z0 + blockSize };
+  const district = districtAt(seed, ix, iz);
+
+  let alley: Rect | null = null;
+  if (district !== "ravine" && rng.chance(0.3)) {
+    const c = x0 + blockSize / 2;
+    alley = { minX: c - 3.5, maxX: c + 3.5, minZ: z0, maxZ: z0 + blockSize };
+  }
+  const block: Block = { ix, iz, rect, district, alley };
+
+  if (district === "ravine") {
+    // Low rock outcrops in the park. Cars can weave between them.
+    const rocks = rng.int(2, 4);
+    for (let k = 0; k < rocks; k++) {
+      const w = rng.range(4, 8);
+      const d = rng.range(4, 8);
+      const cx = rng.range(x0 + 6, x0 + blockSize - 6);
+      const cz = rng.range(z0 + 6, z0 + blockSize - 6);
+      buildings.push({
+        rect: { minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 },
+        height: rng.range(1.5, 3),
+        district,
+      });
+    }
+    return { block, buildings };
+  }
+
+  const margin = 3; // sidewalk
+  const inner: Rect = {
+    minX: x0 + margin,
+    maxX: x0 + blockSize - margin,
+    minZ: z0 + margin,
+    maxZ: z0 + blockSize - margin,
+  };
+  const parts: Rect[] = alley
+    ? [
+        { ...inner, maxX: alley.minX - 1 },
+        { ...inner, minX: alley.maxX + 1 },
+      ]
+    : [inner];
+  for (const part of parts) {
+    // Split each part into 1 or 2 lots along z.
+    const lots = rng.chance(0.5) ? 2 : 1;
+    const depth = (part.maxZ - part.minZ) / lots;
+    for (let l = 0; l < lots; l++) {
+      const lot: Rect = {
+        minX: part.minX,
+        maxX: part.maxX,
+        minZ: part.minZ + l * depth + (l > 0 ? 1 : 0),
+        maxZ: part.minZ + (l + 1) * depth,
+      };
+      const height =
+        district === "downtown"
+          ? rng.range(28, 70)
+          : district === "port"
+            ? rng.range(8, 14)
+            : rng.range(7, 18);
+      buildings.push({ rect: lot, height, district });
+    }
+  }
+  return { block, buildings };
+}
+
+const outsideCache = new Map<string, Building[]>();
+
+/**
+ * Buildings of the blocks within `reach` of a point that lie outside the
+ * city's window. The window holds only the blocks round the player, but the
+ * city goes on past it: a car out there must still hit the buildings that
+ * stand there, or it drives through them and is found inside one when the
+ * window moves over it.
+ */
+export function buildingsOutsideWindow(city: City, p: Vec2, reach: number): Building[] {
+  const step = city.blockSize + city.roadWidth;
+  const out: Building[] = [];
+  const iMin = Math.floor((p.x - reach - city.roadWidth) / step);
+  const iMax = Math.floor((p.x + reach) / step);
+  const jMin = Math.floor((p.z - reach - city.roadWidth) / step);
+  const jMax = Math.floor((p.z + reach) / step);
+  for (let iz = jMin; iz <= jMax; iz++) {
+    for (let ix = iMin; ix <= iMax; ix++) {
+      if (ix >= city.i0 && ix < city.i0 + city.n && iz >= city.j0 && iz < city.j0 + city.n) continue;
+      const key = `${city.seed},${city.blockSize},${city.roadWidth},${ix},${iz}`;
+      let list = outsideCache.get(key);
+      if (!list) {
+        if (outsideCache.size > 2048) outsideCache.clear();
+        list = generateBlock(city.seed, ix, iz, city.blockSize, city.roadWidth).buildings;
+        outsideCache.set(key, list);
+      }
+      out.push(...list);
+    }
+  }
+  return out;
 }
 
 /**

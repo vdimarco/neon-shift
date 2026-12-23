@@ -76,7 +76,7 @@ class Tilt {
   }
 }
 
-/** On-screen controls for phones and tablets: a steering pad on the left, pedals on the right. */
+/** On-screen controls for phones and tablets: drag anywhere to steer, pedals on the right. */
 class Touch {
   steer = 0;
   gas = false;
@@ -121,22 +121,35 @@ class Touch {
         void this.tilt.start().then(() => this.tilt.recenter());
       }
     });
+    // Steer by dragging anywhere on the screen that is not a button. The ring
+    // appears where the thumb lands, and steering starts from that point.
     const pad = document.getElementById("stick")!;
     const knob = document.getElementById("knob")!;
-    const range = () => pad.clientWidth * 0.42;
-    pad.addEventListener("pointerdown", (e) => {
+    const range = () => Math.min(150, Math.max(70, window.innerWidth * 0.16));
+    const isControl = (t: EventTarget | null) =>
+      t instanceof Element && !!t.closest("button, a, input, .overlay, #pedals");
+    window.addEventListener("pointerdown", (e) => {
+      if (this.stickId !== null || e.pointerType === "mouse" || isControl(e.target)) return;
+      if (document.body.classList.contains("menu")) return;
+      e.preventDefault();
       this.stickId = e.pointerId;
-      // Steer from where the thumb lands, not from the pad's middle, so a
-      // touch off centre does not swerve the car.
       this.stickX0 = e.clientX;
-      pad.setPointerCapture(e.pointerId);
+      pad.style.left = `${e.clientX}px`;
+      pad.style.top = `${e.clientY}px`;
+      document.body.classList.add("steering", "steered");
       move(e);
     });
     const move = (e: PointerEvent) => {
       if (e.pointerId !== this.stickId) return;
-      const dx = Math.max(-1, Math.min(1, (e.clientX - this.stickX0) / range()));
+      let dx = (e.clientX - this.stickX0) / range();
+      // Past full lock, the centre follows the thumb, so turning back is instant.
+      if (Math.abs(dx) > 1) {
+        this.stickX0 = e.clientX - Math.sign(dx) * range();
+        pad.style.left = `${this.stickX0}px`;
+        dx = Math.sign(dx);
+      }
       // Fine control near the middle, full lock at the edge.
-      this.steer = Math.abs(dx) < 0.06 ? 0 : Math.sign(dx) * Math.pow(Math.abs(dx), 1.5);
+      this.steer = Math.abs(dx) < 0.05 ? 0 : Math.sign(dx) * Math.pow(Math.abs(dx), 1.4);
       knob.style.transform = `translateX(${dx * range()}px)`;
     };
     const end = (e: PointerEvent) => {
@@ -144,11 +157,11 @@ class Touch {
       this.stickId = null;
       this.steer = 0;
       knob.style.transform = "";
+      document.body.classList.remove("steering");
     };
-    pad.addEventListener("pointermove", move);
-    pad.addEventListener("pointerup", end);
-    pad.addEventListener("pointercancel", end);
-    pad.addEventListener("lostpointercapture", end);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
     const hold = (id: string, set: (v: boolean) => void) => {
       const el = document.getElementById(id)!;
       el.addEventListener("pointerdown", (e) => {

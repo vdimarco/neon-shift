@@ -121,18 +121,40 @@ export class Hud {
     this.drawMini(game);
   }
 
+  /** The minimap's turn, eased toward the car's heading so it does not jitter. */
+  private miniHeading = 0;
+
   private drawMini(game: Game) {
     if (this.baseAt !== `${this.city.i0},${this.city.j0}`) this.drawMiniBase();
     const ctx = this.mini.getContext("2d")!;
     const s = this.miniScale();
     const o = windowOrigin(this.city);
-    ctx.drawImage(this.miniBase, 0, 0);
+    const W = this.mini.width;
+    const H = this.mini.height;
+    const p = game.player;
+    // The map turns with the car: the way the car faces is always up, and the
+    // car stays in the middle. Zoomed in, since it shows only the area round you.
+    this.miniHeading += wrap(p.heading - this.miniHeading) * 0.25;
+    const zoom = 2.2;
+    ctx.clearRect(0, 0, W, H);
     ctx.save();
-    ctx.translate(-o.x * s, -o.z * s);
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, W / 2 - 1, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(0, 0, W, H);
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(-Math.PI / 2 - this.miniHeading);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-p.pos.x * s, -p.pos.z * s);
+    ctx.save();
+    ctx.translate(o.x * s, o.z * s);
+    ctx.drawImage(this.miniBase, 0, 0);
+    ctx.restore();
     const dot = (x: number, z: number, r: number, color: string) => {
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x * s, z * s, r, 0, Math.PI * 2);
+      ctx.arc(x * s, z * s, r / zoom, 0, Math.PI * 2);
       ctx.fill();
     };
     for (const sh of this.city.safehouses) dot(sh.x, sh.z, 4, game.heat === 0 ? "#3ee07a" : "#2a5a3a");
@@ -144,26 +166,39 @@ export class Hud {
     }
     if (game.heli) {
       ctx.strokeStyle = "rgba(255,255,220,0.8)";
+      ctx.lineWidth = 1 / zoom;
       ctx.beginPath();
       ctx.arc(game.heli.pos.x * s, game.heli.pos.z * s, 34 * s, 0, Math.PI * 2);
       ctx.stroke();
     }
     const blink = Math.floor(game.time * 6) % 2 === 0;
     for (const u of game.units) dot(u.car.pos.x, u.car.pos.z, 3, blink ? "#ff3040" : "#3070ff");
-    // Player arrow.
-    const p = game.player;
+    ctx.restore();
+    // The player: an arrow in the middle, always pointing up.
     ctx.save();
-    ctx.translate(p.pos.x * s, p.pos.z * s);
-    ctx.rotate(p.heading);
+    ctx.translate(W / 2, H / 2);
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.moveTo(6, 0);
-    ctx.lineTo(-4, 4);
-    ctx.lineTo(-4, -4);
+    ctx.moveTo(0, -8);
+    ctx.lineTo(6, 6);
+    ctx.lineTo(0, 3);
+    ctx.lineTo(-6, 6);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-    ctx.restore();
+    // A north mark on the rim, so you can still tell which way the city lies.
+    const na = -Math.PI / 2 - this.miniHeading - Math.PI / 2;
+    const nr = W / 2 - 10;
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    ctx.font = "600 10px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("N", W / 2 + Math.cos(na) * nr, H / 2 + Math.sin(na) * nr);
+    ctx.strokeStyle = "rgba(255,255,255,0.18)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, W / 2 - 1, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   showBriefing(game: Game, onPick: (id: string) => void) {
@@ -214,4 +249,9 @@ export class Hud {
   hideEnd() {
     $("end").classList.remove("show");
   }
+}
+
+/** An angle folded into -pi..pi. */
+function wrap(a: number) {
+  return Math.atan2(Math.sin(a), Math.cos(a));
 }

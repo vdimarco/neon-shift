@@ -31,7 +31,7 @@ html, body { margin: 0; height: 100%; background: #05070d; color: var(--ink); ov
 .radio-line:not(:first-child) { opacity: 0.55; }
 .radio-tag { color: #7fa6d9; font-size: 10px; border: 1px solid #3a557a; border-radius: 3px; padding: 0 4px; margin-right: 4px; }
 .radio-tag.ai { color: var(--amber); border-color: #7a5a1a; }
-#minimap { position: fixed; right: 14px; bottom: 14px; width: 220px; height: 220px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); }
+#minimap { position: fixed; right: 14px; bottom: 14px; width: 220px; height: 220px; border-radius: 50%; pointer-events: none; }
 #toast { position: fixed; top: 18%; left: 50%; transform: translateX(-50%); background: var(--panel); padding: 10px 18px; border-radius: 8px; font-size: 16px; opacity: 0; transition: opacity 0.3s; pointer-events: none; max-width: 80vw; text-align: center; }
 #toast.show { opacity: 1; }
 #help { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); }
@@ -71,11 +71,13 @@ body.menu #touch { display: none; }
 body.touch #soundbtn { display: block; }
 body.touch #help, body.touch .keys-hint, body.touch .job-key { display: none; }
 #stick {
-  position: fixed; left: calc(16px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom));
-  width: min(44vw, 240px); height: 72px; border-radius: 36px;
-  background: rgba(6, 8, 12, 0.35); border: 1px solid rgba(255,255,255,0.16);
-  display: flex; align-items: center; justify-content: center; touch-action: none;
+  position: fixed; width: 150px; height: 64px; border-radius: 32px; transform: translate(-50%, -50%);
+  background: rgba(6, 8, 12, 0.28); border: 1px solid rgba(255,255,255,0.18);
+  display: none; align-items: center; justify-content: center; pointer-events: none;
 }
+/* Until the first drag, a faint ring bottom left says how to steer. */
+body.touch:not(.steered) #stick { display: flex; left: calc(100px + env(safe-area-inset-left)); top: auto; bottom: calc(26px + env(safe-area-inset-bottom)); transform: none; opacity: 0.7; }
+body.steering #stick, body.tilting.steering #stick { display: flex; }
 #knob { width: 52px; height: 52px; border-radius: 50%; background: rgba(230, 234, 240, 0.16); border: 1.5px solid rgba(255,255,255,0.7); pointer-events: none; transition: transform 0.05s linear; }
 #stick .hint { position: absolute; bottom: -16px; font-size: 9px; color: var(--muted); letter-spacing: 0.2em; text-transform: uppercase; pointer-events: none; }
 #pedals {
@@ -101,7 +103,7 @@ body.tilting #tiltbtn { opacity: 1; border-color: var(--amber); color: var(--amb
 #carhint { margin-top: 4px; color: var(--amber); }
 #swapbtn.ready { opacity: 1; border-color: var(--amber); color: var(--amber); animation: pulse 0.8s infinite alternate; }
 /* Tilt steering: no pad; brake and drift move under the left thumb, gas stays under the right. */
-body.tilting #stick { display: none; }
+body.tilting:not(.steering) #stick { display: none; }
 body.tilting #brake { position: fixed; left: calc(16px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 96px; height: 80px; }
 body.tilting #hand { position: fixed; left: calc(122px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 70px; height: 52px; }
 body.tilting #pedals { grid-template-columns: 96px; grid-template-rows: 132px; }
@@ -145,5 +147,4 @@ body.tilting .tbtn.gas { grid-column: 1; grid-row: 1; }
   #toast { bottom: auto; top: 30%; }
   #swapbtn { bottom: calc(150px + env(safe-area-inset-bottom)); }
   #pedals { grid-template-rows: 48px 72px; }
-  #stick { height: 76px; }
 }

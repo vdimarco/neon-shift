@@ -10,7 +10,8 @@ import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
 import { Debris, isDown } from "./debris";
-import { CAR_LAYER, Frame, MotionBlurPass, ScenePass, TAAPass, endFrame } from "./post";
+import { CAR_LAYER, Frame, MotionBlurPass, ScenePass, TAAPass, endFrame, filmSupported, looksBroken } from "./post";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { installHeightFog, pbrify, setDetail } from "./pbr";
 import { Life, Mover, Particles, PedHit, PersonMesh, Walker, makePerson, posePerson } from "./life";
 import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
@@ -404,9 +405,13 @@ export class Renderer {
     this.scenePass = new ScenePass(this.scene, this.camera, this.frame);
     this.taa = new TAAPass(this.frame);
     this.blur = new MotionBlurPass(this.frame);
+    // The plain way of drawing, kept for devices that cannot run the film pipeline.
+    this.plainPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.plainPass);
     this.composer.addPass(this.scenePass);
     this.composer.addPass(this.taa);
     this.composer.addPass(this.blur);
+    this.film = !/[?&]film=0/.test(location.search) && filmSupported(this.renderer);
     // Bloom reads the high-range picture, so only what is brighter than white glows.
     this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.3, 0.55, 1.15);
     this.composer.addPass(this.bloom);
@@ -429,7 +434,7 @@ export class Renderer {
     this.spray = new Particles(SPRAY, 0xeef3fb, 60);
     this.sparks = new Particles(SPARKS, 0xffb040, 24, true);
     this.scene.add(this.skids, this.spray.points, this.sparks.points);
-    if (mobile) this.setLevel(1);
+    this.setLevel(mobile ? 1 : 2);
   }
 
   private mobile: boolean;
@@ -439,6 +444,11 @@ export class Renderer {
   private blur: MotionBlurPass;
   private lastCam = new THREE.Vector3();
   private lastCar: THREE.Vector3 | null = null;
+  private plainPass: RenderPass;
+  /** False when the film pipeline is off: unsupported, turned off by ?film=0, or found broken. */
+  private film = true;
+  private filmChecks = 0;
+  private brokenFrames?: number;
   private moon!: THREE.DirectionalLight;
   private grade: ShaderPass;
   private fxaa: ShaderPass;
@@ -483,11 +493,14 @@ export class Renderer {
     this.bloom.strength = this.level >= 2 ? 0.3 : 0.24;
     // Film pipeline by level. 2: everything. 1: no ambient occlusion, smaller
     // shadows. 0: no shadows, no TAA (a cheap edge pass instead), no blur.
+    this.plainPass.enabled = !this.film;
+    this.scenePass.enabled = this.film;
+    this.taa.enabled = this.film;
     this.scenePass.taa = this.level >= 1;
     this.taa.enabledTAA = this.level >= 1;
     this.taa.ao = this.level >= 2 ? 0.55 : 0;
-    this.fxaa.enabled = this.level === 0;
-    this.blur.enabled = this.level >= 1;
+    this.fxaa.enabled = this.level === 0 || !this.film;
+    this.blur.enabled = this.film && this.level >= 1;
     this.moon.castShadow = this.level >= 1;
     this.renderer.shadowMap.enabled = this.level >= 1;
     const sm = this.level >= 2 && !this.mobile ? 2048 : 1024;
@@ -944,5 +957,18 @@ export class Renderer {
     this.lastCam.copy(this.camPos);
     this.composer.render(dt);
     endFrame(this.frame);
+    // Check the picture a few times early on. If the film pipeline draws
+    // black or broken pixels on this device, go back to the plain way.
+    if (this.film && this.filmChecks < 6 && this.time > 1.5 + this.filmChecks * 1.5) {
+      this.filmChecks++;
+      if (looksBroken(this.renderer, this.frame)) {
+        this.brokenFrames = (this.brokenFrames ?? 0) + 1;
+        if (this.brokenFrames >= 2) {
+          console.warn("Night Shift: film pipeline drew a broken picture here; using the plain one.");
+          this.film = false;
+          this.setLevel(this.level);
+        }
+      }
+    }
   }
 }

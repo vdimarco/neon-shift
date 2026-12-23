@@ -201,7 +201,9 @@ float occlusion(vec2 uv) {
   vec3 p = viewPos(uv);
   if (-p.z > 120.0) return 1.0;
   // Normal from the depth around the pixel.
-  vec3 n = normalize(cross(dFdx(p), dFdy(p)));
+  vec3 cr = cross(dFdx(p), dFdy(p));
+  if (dot(cr, cr) < 1e-12) return 1.0;
+  vec3 n = normalize(cr);
   // About half a metre in the world, as pixels at this distance.
   float radius = 0.55;
   float px = radius / max(-p.z, 0.5) / uInvProj[0][0] * 0.5;
@@ -223,7 +225,13 @@ void main() {
   // The scene was drawn shifted by the jitter; read it back at the true spot.
   vec2 uv = vUv;
   vec3 c = texture2D(tCurrent, uv - uJitter * 0.5).rgb;
-  if (uAO > 0.0) c *= mix(1.0, occlusion(uv), uAO);
+  // A bad value (NaN or infinity) would live on in the history for ever, so drop it here.
+  if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
+  c = min(c, vec3(64.0));
+  if (uAO > 0.0) {
+    float ao = occlusion(uv);
+    if (!isnan(ao)) c *= mix(1.0, ao, uAO);
+  }
   if (uTaa < 0.5 || uReset > 0.5) { gl_FragColor = vec4(c, 1.0); return; }
   float depth;
   vec2 prevUv = previousUv(uv, depth);
@@ -244,12 +252,16 @@ void main() {
   mn = m1 - sigma * 1.25;
   mx = m1 + sigma * 1.25;
   bool off = any(lessThan(prevUv, vec2(0.0))) || any(greaterThan(prevUv, vec2(1.0)));
-  vec3 h = toYCoCg(texture2D(tHistory, prevUv).rgb);
+  vec3 hRaw = texture2D(tHistory, prevUv).rgb;
+  if (any(isnan(hRaw)) || any(isinf(hRaw))) hRaw = c;
+  vec3 h = toYCoCg(hRaw);
   h = fromYCoCg(clamp(h, mn, mx));
   // Moving pixels lean on the new frame, so motion stays sharp; still ones settle smooth.
   float motion = length((uv - prevUv) / uTexel);
   float w = off ? 1.0 : mix(0.1, 0.35, clamp(motion / 12.0, 0.0, 1.0));
-  gl_FragColor = vec4(mix(h, c, w), 1.0);
+  vec3 o = mix(h, c, w);
+  if (any(isnan(o))) o = c;
+  gl_FragColor = vec4(o, 1.0);
 }`,
       depthTest: false,
       depthWrite: false,
@@ -332,7 +344,8 @@ void main() {
     float d = texture2D(tDepth, q).r;
     if (d >= depth - 0.0005) { sum += texture2D(tDiffuse, q).rgb; n += 1.0; }
   }
-  gl_FragColor = vec4(sum / n, 1.0);
+  vec3 o = sum / n;
+  gl_FragColor = vec4(any(isnan(o)) ? c : o, 1.0);
 }`,
       depthTest: false,
       depthWrite: false,
@@ -360,6 +373,43 @@ void main() {
     renderer.setRenderTarget(this.renderToScreen ? null : write);
     this.quad.render(renderer);
   }
+}
+
+/**
+ * True when this device can draw into the half-float buffers the pipeline
+ * needs. Without it the picture would come out black.
+ */
+export function filmSupported(renderer: THREE.WebGLRenderer): boolean {
+  const gl = renderer.getContext();
+  if (!(gl instanceof WebGL2RenderingContext)) return false;
+  if (!gl.getExtension("EXT_color_buffer_float") && !gl.getExtension("EXT_color_buffer_half_float")) return false;
+  // Try a real half-float target with a depth texture and see that it is complete.
+  const t = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(4, 4, THREE.UnsignedIntType) });
+  renderer.setRenderTarget(t);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  renderer.setRenderTarget(null);
+  t.depthTexture?.dispose();
+  t.dispose();
+  return ok;
+}
+
+/** Read the middle of the finished picture: true when it is all black or broken. */
+export function looksBroken(renderer: THREE.WebGLRenderer, frame: Frame): boolean {
+  const t = frame.target;
+  const w = 8;
+  const buf = new Uint16Array(w * w * 4);
+  try {
+    renderer.readRenderTargetPixels(t, Math.max(0, (t.width >> 1) - 4), Math.max(0, (t.height >> 1) - 4), w, w, buf);
+  } catch {
+    return false;
+  }
+  let lit = 0;
+  for (let i = 0; i < buf.length; i += 4) {
+    const v = THREE.DataUtils.fromHalfFloat(buf[i]) + THREE.DataUtils.fromHalfFloat(buf[i + 1]) + THREE.DataUtils.fromHalfFloat(buf[i + 2]);
+    if (Number.isNaN(v) || !Number.isFinite(v)) return true;
+    if (v > 0.002) lit++;
+  }
+  return lit === 0;
 }
 
 /** Remember this frame's camera for the next one. Call after the passes. */

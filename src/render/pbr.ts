@@ -129,8 +129,11 @@ if (dFade > 0.001) {
   vec3 r1 = cross(dpy, normal);
   vec3 r2 = cross(normal, dpx);
   float det = dot(dpx, r1);
-  vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
-  normal = normalize(abs(det) * normal - grad * 0.06 * ${grain} * dFade);
+  if (abs(det) > 1e-9) {
+    vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
+    vec3 bent = abs(det) * normal - grad * 0.06 * ${grain} * dFade;
+    if (dot(bent, bent) > 1e-20) normal = normalize(bent);
+  }
 }`,
       );
   };

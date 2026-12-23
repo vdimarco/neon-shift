@@ -1,3 +1,4 @@
+import { gridToWorldVec, worldHeading, worldToGridVec } from "../core/warp";
 import { City, Node, edgeKey, nodePos } from "../city/city";
 import { Rect, Vec2, clamp, dist, wrapAngle } from "../core/math";
 import { Rng } from "../core/rng";
@@ -77,7 +78,7 @@ export class Traffic {
       const pos = { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
       if (dist(pos, avoid) < 40) continue;
       if (this.cars.some((c) => dist(c.car.pos, pos) < 12)) continue;
-      const car = newCar(pos, Math.atan2(u.z, u.x));
+      const car = newCar(pos, worldHeading(pos, u));
       car.vel = { x: u.x * CRUISE * 0.6, z: u.z * CRUISE * 0.6 };
       const roll = this.rng.next();
       const kind: TrafficKind = roll < 0.18 ? "taxi" : roll < 0.3 ? "van" : roll < 0.35 ? "plow" : "sedan";
@@ -113,7 +114,7 @@ export class Traffic {
         const u = edgeDir(this.city, from, to);
         const pos = lanePoint(this.city, from, u);
         if (this.cars.some((c) => c !== t && dist(c.car.pos, pos) < 12)) continue;
-        t.car = newCar(pos, Math.atan2(u.z, u.x));
+        t.car = newCar(pos, worldHeading(pos, u));
         t.car.vel = { x: u.x * CRUISE * 0.6, z: u.z * CRUISE * 0.6 };
         t.from = from;
         t.to = to;
@@ -141,7 +142,7 @@ export class Traffic {
     const j = clamp(Math.round((t.car.pos.z - o) / step), this.city.j0, this.city.j0 + this.city.n);
     const from = { i, j };
     // Head to the neighbour that the car already points at.
-    const f = { x: Math.cos(t.car.heading), z: Math.sin(t.car.heading) };
+    const f = worldToGridVec(t.car.pos, { x: Math.cos(t.car.heading), z: Math.sin(t.car.heading) });
     let best = neighbours(this.city, from)[0];
     let bestDot = -Infinity;
     for (const nb of neighbours(this.city, from)) {
@@ -204,8 +205,9 @@ export class Traffic {
       if (toEnd < 16) want = TURN_SPEED + (CRUISE - TURN_SPEED) * ((toEnd - 4) / 12);
     }
 
-    // Brake for any car in front of us.
-    const f = { x: Math.cos(c.heading), z: Math.sin(c.heading) };
+    // Brake for any car in front of us (looking along the grid).
+    const fw = { x: Math.cos(c.heading), z: Math.sin(c.heading) };
+    const f = worldToGridVec(c.pos, fw);
     t.braking = false;
     for (const o of everyone) {
       if (o === c) continue;
@@ -220,9 +222,10 @@ export class Traffic {
       }
     }
 
-    const ang = Math.atan2(target.z - c.pos.z, target.x - c.pos.x);
+    const d = gridToWorldVec(c.pos, { x: target.x - c.pos.x, z: target.z - c.pos.z });
+    const ang = Math.atan2(d.z, d.x);
     const steer = clamp(wrapAngle(ang - c.heading) * 2.4, -1, 1);
-    const speed = c.vel.x * f.x + c.vel.z * f.z;
+    const speed = c.vel.x * fw.x + c.vel.z * fw.z;
     const throttle = speed < want - 0.5 ? 0.7 : speed > want + 0.5 ? -0.8 : 0;
     return { throttle, steer, handbrake: false };
   }

@@ -1,3 +1,4 @@
+import { gridHeading } from "../core/warp";
 import { City, crossStreets, roadPath, windowOrigin } from "../city/city";
 import { dist, len as len2 } from "../core/math";
 import { EXIT_SPEED, Game, NIGHTS } from "../sim/game";
@@ -166,7 +167,7 @@ export class Hud {
     const p = game.player;
     // The map turns with the car: the way the car faces is always up, and the
     // car stays in the middle. Zoomed in, since it shows only the area round you.
-    this.miniHeading += wrap(p.heading - this.miniHeading) * 0.25;
+    this.miniHeading += wrap(gridHeading(p.pos, p.heading) - this.miniHeading) * 0.25;
     const zoom = 2.2;
     ctx.clearRect(0, 0, W, H);
     ctx.save();
@@ -201,7 +202,7 @@ export class Hud {
     // GPS: a route along the streets to where you need to go next.
     const target = this.gpsTarget(game);
     if (target) {
-      const route = gpsRoute(this.city, p.pos, p.heading, target.pos);
+      const route = gpsRoute(this.city, p.pos, gridHeading(p.pos, p.heading), target.pos);
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
       for (const [w, c] of [[7, "rgba(0,0,0,0.6)"], [4, target.color]] as const) {

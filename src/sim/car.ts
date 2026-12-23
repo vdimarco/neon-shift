@@ -1,6 +1,7 @@
 import { type City, onIce } from "../city/city";
 import { Rect, Vec2, clamp, dirOf, dot } from "../core/math";
 import { impulse } from "./street";
+import { gridToWorldVec, worldToGridVec } from "../core/warp";
 
 export interface CarSpec {
   maxSpeed: number;
@@ -92,7 +93,7 @@ export function stepCar(
   if ((car.y ?? 0) > 0 || (car.vy ?? 0) > 0) {
     car.vy = (car.vy ?? 0) - GRAVITY * dt;
     car.y = (car.y ?? 0) + car.vy * dt;
-    car.pos = { x: car.pos.x + car.vel.x * dt, z: car.pos.z + car.vel.z * dt };
+    moveBy(car, dt);
     if (car.spin) car.heading += car.spin * dt;
     if (car.y <= 0) {
       landed = -car.vy;
@@ -100,7 +101,7 @@ export function stepCar(
       car.vy = 0;
     } else {
       // High enough to clear barriers, rocks and parked cars.
-      return { impact: car.y > 1.6 ? collide(car, spec.radius, city, [], spec.half, 3.5) : collide(car, spec.radius, city, extraObstacles, spec.half) };
+      return { impact: car.y > 1.6 ? collideWorld(car, spec.radius, city, [], spec.half, 3.5) : collideWorld(car, spec.radius, city, extraObstacles, spec.half) };
     }
   }
   // A ramp under the wheels throws the car up, harder the faster it hits it.
@@ -146,9 +147,27 @@ export function stepCar(
   // Velocity stays in the old frame. The nose turns first and the tyres
   // pull the car round over the next steps, which is what makes it slide.
   car.vel = { x: f.x * vf + l.x * vl, z: f.z * vf + l.z * vl };
-  car.pos = { x: car.pos.x + car.vel.x * dt, z: car.pos.z + car.vel.z * dt };
+  moveBy(car, dt);
 
-  return { impact: Math.max(landed > 6 ? landed * 0.8 : 0, collide(car, spec.radius, city, extraObstacles, spec.half)) };
+  return { impact: Math.max(landed > 6 ? landed * 0.8 : 0, collideWorld(car, spec.radius, city, extraObstacles, spec.half)) };
+}
+
+/**
+ * Velocity and heading live in the world, where the city bends; position
+ * lives on the grid. So a car that drives straight in the world drifts across
+ * the grid's streets as they curve, and has to steer to stay on the road.
+ */
+export function moveBy(car: CarState, dt: number) {
+  const vg = worldToGridVec(car.pos, car.vel);
+  car.pos = { x: car.pos.x + vg.x * dt, z: car.pos.z + vg.z * dt };
+}
+
+/** Collide on the grid: velocity into grid space and back, so walls push the right way. */
+export function collideWorld(car: CarState, radius: number, city: City, extra: readonly Rect[], half = 0, minHeight = 0): number {
+  car.vel = worldToGridVec(car.pos, car.vel);
+  const impact = collide(car, radius, city, extra, half, minHeight);
+  car.vel = gridToWorldVec(car.pos, car.vel);
+  return impact;
 }
 
 /**

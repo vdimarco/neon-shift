@@ -1,3 +1,4 @@
+import { toWorld } from "../core/warp";
 import * as THREE from "three";
 import { Particles } from "./life";
 
@@ -82,7 +83,8 @@ export class Impact {
       this.mGrow[i] = 1.2 + k * 2;
       this.smoke.size[i] = 0.5;
     }
-    this.flash.position.set(at.x + dx * 2, 1.2, at.z + dz * 2);
+    const aw = toWorld(at);
+    this.flash.position.set(aw.x + dx * 2, 1.2, aw.z + dz * 2);
     this.flash.intensity = Math.max(this.flash.intensity, 30 + k * 120);
     this.punch = Math.min(1, this.punch + (speed < 10 ? 0.1 : 0.35) + k * 0.65);
     this.kick.set(-dx * k * 1.4, k * 0.5, -dz * k * 1.4);

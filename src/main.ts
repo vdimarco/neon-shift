@@ -7,6 +7,10 @@ import { Renderer } from "./render/scene";
 import { Campaign, Game, NIGHTS, advanceNight, newCampaign } from "./sim/game";
 import { RemoteDispatcher } from "./sim/remoteDispatcher";
 import { Hud } from "./ui/hud";
+import { setWarp } from "./core/warp";
+
+// Bend the city's streets into gentle curves (?bend=0 keeps the plain grid).
+setWarp(new URLSearchParams(location.search).get("bend") === "0" ? 0 : 12);
 
 const SAVE_KEY = "night-shift-campaign-v1";
 const params = new URLSearchParams(location.search);

@@ -60,6 +60,8 @@ export class Frame {
 /** Objects on this layer are the player's car, drawn into the mask. */
 export const CAR_LAYER = 3;
 const maskMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+// The masked car is drawn unbent (see warp.ts), so its mask must be too.
+maskMat.defines = { NO_WARP: "" };
 const clearColor = new THREE.Color();
 
 /** Draws the scene, jittered when TAA is on, into the frame's buffer. */

@@ -12,7 +12,8 @@ import {
 } from "../city/city";
 import { Rect, Vec2, angleTo, clamp, dist, len } from "../core/math";
 import { Rng } from "../core/rng";
-import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, forwardSpeed, newCar, stepCar } from "./car";
+import { worldHeading } from "../core/warp";
+import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, stepCar } from "./car";
 import {
   DispatchDecision,
   DispatchMove,
@@ -102,9 +103,9 @@ export function stepFoot(body: CarState, input: CarInput, dt: number, city: City
   const cur = body.vel.x * f.x + body.vel.z * f.z;
   const v = cur + clamp(want - cur, -20 * dt, 14 * dt);
   body.vel = { x: f.x * v, z: f.z * v };
-  body.pos = { x: body.pos.x + body.vel.x * dt, z: body.pos.z + body.vel.z * dt };
+  moveBy(body, dt);
   const before = body.damage;
-  collide(body, PERSON_RADIUS, city, extra);
+  collideWorld(body, PERSON_RADIUS, city, extra);
   body.damage = before;
 }
 
@@ -184,7 +185,8 @@ export class Game {
     moveWindow(city, Math.floor(city.spawn.x / step) - half, Math.floor(city.spawn.z / step) - half);
     this.street = new Street(city);
     this.jobs = jobsForNight(city, campaign.night);
-    this.player = newCar(city.spawn, Math.PI / 2);
+    // Point along the street as the city bend draws it.
+    this.player = newCar(city.spawn, worldHeading(city.spawn, { x: 0, z: 1 }));
     this.vehicle = this.player;
     this.traffic = new Traffic(city, city.seed * 7 + campaign.night * 13, TRAFFIC_COUNT, city.spawn);
   }

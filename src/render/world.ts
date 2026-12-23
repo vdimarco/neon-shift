@@ -1,3 +1,4 @@
+import { WARP } from "../core/warp";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Building, City, District, roadCenter } from "../city/city";
@@ -167,12 +168,17 @@ export function visualHeight(b: Building): number {
  * every 24 m, so the plane moves in whole tiles and the asphalt never slides.
  */
 export const ROAD_TILE = 24;
+/** Grid cuts for a flat piece, so the city bend curves it without seams (one piece when the city is straight). */
+function segs(len: number, step = 8) {
+  return WARP.a === 0 ? 1 : Math.max(1, Math.ceil(len / step));
+}
+
 export function makeRoad(seed: number, size = ROAD_TILE * 32): THREE.Mesh {
   const asp = asphalt(seed);
   asp.map.repeat.set(size / ROAD_TILE, size / ROAD_TILE);
   asp.rough.repeat.copy(asp.map.repeat);
   const road = new THREE.Mesh(
-    new THREE.PlaneGeometry(size, size),
+    new THREE.PlaneGeometry(size, size, segs(size, 10), segs(size, 10)),
     new THREE.MeshStandardMaterial({ map: asp.map, roughnessMap: asp.rough, roughness: 0.5, metalness: 0.25, color: 0xaab0bf, envMapIntensity: 1.1 }),
   );
   road.rotation.x = -Math.PI / 2;
@@ -204,7 +210,7 @@ export function buildWorld(city: City): WorldInfo {
   for (const b of city.blocks) {
     const w = b.rect.maxX - b.rect.minX;
     const d = b.rect.maxZ - b.rect.minZ;
-    const g = new THREE.BoxGeometry(w, 0.3, d);
+    const g = new THREE.BoxGeometry(w, 0.3, d, segs(w), 1, segs(d));
     // World-space UVs so the snow texture lines up from block to block.
     const pos = g.getAttribute("position") as THREE.BufferAttribute;
     const uv = g.getAttribute("uv") as THREE.BufferAttribute;
@@ -213,7 +219,7 @@ export function buildWorld(city: City): WorldInfo {
     (b.district === "ravine" ? parkPlates : plates).push(g);
     if (b.alley) {
       const a = b.alley;
-      const ag = new THREE.BoxGeometry(a.maxX - a.minX, 0.33, a.maxZ - a.minZ);
+      const ag = new THREE.BoxGeometry(a.maxX - a.minX, 0.33, a.maxZ - a.minZ, segs(a.maxX - a.minX), 1, segs(a.maxZ - a.minZ));
       ag.translate((a.minX + a.maxX) / 2, 0.15, (a.minZ + a.maxZ) / 2);
       alleys.push(ag);
     }
@@ -418,7 +424,7 @@ export function buildWorld(city: City): WorldInfo {
     wallGeos[b.district].push(colorize(g, tint.clone()));
     if (inset) {
       // The ground floor's flat top, a narrow terrace with a light edge.
-      const terrace = new THREE.BoxGeometry(w, 0.3, d);
+      const terrace = new THREE.BoxGeometry(w, 0.3, d, segs(w), 1, segs(d));
       terrace.translate(cx, shopBand + 0.15, cz);
       roofGeos.push(colorize(terrace, new THREE.Color(0.26, 0.28, 0.33)));
     }

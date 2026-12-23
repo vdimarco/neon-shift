@@ -1,3 +1,4 @@
+import { warpGLSL } from "../core/warp";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import * as THREE from "three";
 import { Outfit, bagGeometry, cutGeometry, headGeometry, pickOutfit, scarfGeometry, umbrellaGeometry, withRim } from "./outfits";
@@ -8,7 +9,8 @@ import { WorldInfo } from "./world";
 
 // ---- Particles: steam, chimney smoke and snow share one simple shader.
 
-const vert = `
+// Built when the first particles are made, after the city bend is set.
+const vert = () => `${warpGLSL()}
 attribute float aSize;
 attribute float aAlpha;
 uniform float uScale;
@@ -16,7 +18,9 @@ uniform float uMax;
 varying float vAlpha;
 void main() {
   vAlpha = aAlpha;
-  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  wp.xz += cityWarp(wp.xz);
+  vec4 mv = viewMatrix * wp;
   gl_PointSize = min(uMax, aSize * uScale / max(1.0, -mv.z));
   gl_Position = projectionMatrix * mv;
 }`;
@@ -48,7 +52,7 @@ export class Particles {
     geo.setAttribute("aAlpha", new THREE.BufferAttribute(this.alpha, 1));
     this.mat = new THREE.ShaderMaterial({
       uniforms: { uMap: { value: puffTex }, uColor: { value: new THREE.Color(color) }, uScale: { value: 400 }, uMax: { value: maxPx } },
-      vertexShader: vert,
+      vertexShader: vert(),
       fragmentShader: frag,
       transparent: true,
       depthWrite: false,

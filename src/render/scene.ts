@@ -1,3 +1,5 @@
+import { WARP, gridHeading, toGrid, toWorld } from "../core/warp";
+import { installCityWarp, prepareWarped, unwarp, warpStats } from "./warp";
 import * as THREE from "three";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
@@ -170,7 +172,13 @@ export class Renderer {
    * Keep the chunks around (x, z) drawn: build missing ones nearest first, at
    * most `budget` of them now, and drop chunks that fell far behind.
    */
+  private warpQueue: THREE.Group[] = [];
   private streamChunks(x: number, z: number, budget: number) {
+    const next = this.warpQueue.shift();
+    if (next) {
+      prepareWarped(next);
+      return;
+    }
     const c = this.simCity;
     const span = CHUNK * (c.blockSize + c.roadWidth);
     const ci = Math.floor(x / span);
@@ -194,6 +202,9 @@ export class Renderer {
       const group = new THREE.Group();
       group.add(world.group, life.group, buildRoadFeatures(piece));
       pbrify(group);
+      // Bending a piece costs a few milliseconds, so new pieces far ahead wait for the next frame.
+      if (budget === Infinity) prepareWarped(group);
+      else this.warpQueue.push(group);
       this.scene.add(group);
       this.chunks.set(`${w.i},${w.j}`, { group, world, life });
     }
@@ -264,7 +275,13 @@ export class Renderer {
       Object.assign(shader.uniforms, uniforms);
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", "#include <common>\nuniform mat4 uReflMatrix;\nvarying vec4 vReflUv;")
-        .replace("#include <project_vertex>", "#include <project_vertex>\nvReflUv = uReflMatrix * vec4(position, 1.0);");
+        .replace(
+          "#include <project_vertex>",
+          // The mirror lookup must use the bent spot of the road, or reflections slide off what they mirror.
+          WARP.a === 0
+            ? "#include <project_vertex>\nvReflUv = uReflMatrix * vec4(position, 1.0);"
+            : "#include <project_vertex>\n{ vec4 lw = modelMatrix * vec4(position, 1.0); lw.xz += cityWarp(lw.xz); vReflUv = uReflMatrix * (inverse(modelMatrix) * lw); }",
+        );
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nuniform sampler2D tReflect;\nuniform float uReflOn;\nvarying vec4 vReflUv;")
         .replace(
@@ -314,6 +331,8 @@ export class Renderer {
     // Drawn once a frame, not again for the road mirror.
     this.renderer.shadowMap.autoUpdate = false;
     installHeightFog();
+    installCityWarp();
+    (window as unknown as { __warp: typeof warpStats }).__warp = warpStats;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     // The chase camera sees down the street to the horizon: fade the far city into a
@@ -356,6 +375,7 @@ export class Renderer {
     pbrify(this.road, { cast: false });
     this.scene.add(this.road);
     this.reflector = this.wetRoad(mobile);
+    prepareWarped(this.road, 10);
     // Real sodium lights at the lamps nearest the car, so the wet road shows their shine.
     for (let i = 0; i < 4; i++) {
       const l = new THREE.PointLight(0xffa850, 0, 22, 1.8);
@@ -427,10 +447,10 @@ export class Renderer {
     this.composer.addPass(this.scenePass);
     this.composer.addPass(this.taa);
     this.composer.addPass(this.blur);
-    // Off on the live build until it runs smoothly on real devices. On in builds
-    // made with VITE_FILM_DEFAULT=1 (the test page); ?film=1 or ?film=0 picks.
+    // On by default (V found it smooth on Dec 23). ?film=0, or a build made with
+    // VITE_FILM_DEFAULT=0, keeps the plain pipeline; it also falls back by itself.
     const q = location.search;
-    const want = /[?&]film=1/.test(q) || (import.meta.env.VITE_FILM_DEFAULT === "1" && !/[?&]film=0/.test(q));
+    const want = /[?&]film=1/.test(q) || (import.meta.env.VITE_FILM_DEFAULT !== "0" && !/[?&]film=0/.test(q));
     this.film = want && filmSupported(this.renderer);
     // Bloom reads the high-range picture, so only what is brighter than white glows.
     this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.3, 0.55, 1.15);
@@ -677,11 +697,13 @@ export class Renderer {
       map.set(id, mesh);
       this.scene.add(mesh.group);
     }
-    mesh.group.position.set(pos.x, car?.y ?? 0, pos.z);
+    const w = toWorld(pos);
+    mesh.group.position.set(w.x, car?.y ?? 0, w.z);
     mesh.group.rotation.y = -heading;
     // In the air the nose follows the arc.
     mesh.group.rotation.z = (car?.y ?? 0) > 0 ? Math.max(-0.35, Math.min(0.35, (car?.vy ?? 0) * 0.03)) : 0;
     applyModel(mesh);
+    unwarp(mesh.group);
     flashCar(mesh, this.time, phase, braking);
   }
 
@@ -799,15 +821,16 @@ export class Renderer {
     for (const m of [this.player, this.playerAlt, this.stolen]) if (m) m.group.visible = m === active;
     // The car under the camera goes in the TAA and blur mask; models load late, so tag every frame.
     if (active) active.group.traverse((o) => o.layers.enable(CAR_LAYER));
-    if (active && this.lastCar) this.frame.carDelta.set(p.pos.x - this.lastCar.x, 0, p.pos.z - this.lastCar.z);
+    const pw = toWorld(p.pos);
+    if (active && this.lastCar) this.frame.carDelta.set(pw.x - this.lastCar.x, 0, pw.z - this.lastCar.z);
     else this.frame.carDelta.set(0, 0, 0);
-    if (active) (this.lastCar ??= new THREE.Vector3()).set(p.pos.x, 0, p.pos.z);
+    if (active) (this.lastCar ??= new THREE.Vector3()).set(pw.x, 0, pw.z);
     else this.lastCar = null;
     // The moon's shadow box follows the car, moved in whole shadow-map texels so its edges do not crawl.
     {
       const texel = 140 / this.moon.shadow.mapSize.x;
-      const cx = Math.round(p.pos.x / texel) * texel;
-      const cz = Math.round(p.pos.z / texel) * texel;
+      const cx = Math.round(pw.x / texel) * texel;
+      const cz = Math.round(pw.z / texel) * texel;
       this.moon.target.position.set(cx, 0, cz);
       this.moon.position.set(cx - 200, 400, cz - 150);
       this.moon.target.updateMatrixWorld();
@@ -817,17 +840,19 @@ export class Renderer {
     const fx = Math.cos(v.heading);
     const fz = Math.sin(v.heading);
     if (active) {
-      active.group.position.set(p.pos.x, p.y ?? 0, p.pos.z);
+      active.group.position.set(pw.x, p.y ?? 0, pw.z);
       active.group.rotation.z = (p.y ?? 0) > 0 ? Math.max(-0.35, Math.min(0.35, (p.vy ?? 0) * 0.03)) : 0;
       active.group.rotation.y = -p.heading;
       const fwd = p.vel.x * fx + p.vel.z * fz;
       applyModel(active);
+      unwarp(active.group);
       flashCar(active, this.time, 0, fwd < this.lastFwd - 0.05 || Math.abs(fwd) < 0.5);
       this.lastFwd = fwd;
     }
     // Headlights stay on the car, driven or not.
-    this.headlight.position.set(v.pos.x + fx * 2, 1.4, v.pos.z + fz * 2);
-    this.headlight.target.position.set(v.pos.x + fx * 25, 0, v.pos.z + fz * 25);
+    const vw = toWorld(v.pos);
+    this.headlight.position.set(vw.x + fx * 2, 1.4, vw.z + fz * 2);
+    this.headlight.target.position.set(vw.x + fx * 25, 0, vw.z + fz * 25);
     if (!this.playerPed && pedsReady()) {
       this.playerPed = makePed(0);
       if (this.playerPed) this.scene.add(this.playerPed.group);
@@ -838,7 +863,7 @@ export class Renderer {
     if (game.onFoot) {
       // The models face +z; heading 0 points along +x.
       body.position.set(p.pos.x, 0.3, p.pos.z);
-      body.rotation.y = Math.PI / 2 - p.heading;
+      body.rotation.y = Math.PI / 2 - gridHeading(p.pos, p.heading);
       if (this.playerPed) animatePed(this.playerPed, speed, dt);
       else posePerson(this.person, speed, dt);
     }
@@ -919,11 +944,11 @@ export class Renderer {
       const back = foot ? 5.2 * narrow : (13 + speed * 0.22) * narrow;
       const up = foot ? 2.7 * Math.sqrt(narrow) : (7.5 + speed * 0.1) * Math.sqrt(narrow);
       const ahead = foot ? 3 : 7 + speed * 0.35;
-      target = new THREE.Vector3(p.pos.x + cx * ahead, foot ? 1.5 : 1.2, p.pos.z + cz * ahead);
-      desired = new THREE.Vector3(p.pos.x - cx * back, up, p.pos.z - cz * back);
+      target = new THREE.Vector3(pw.x + cx * ahead, foot ? 1.5 : 1.2, pw.z + cz * ahead);
+      desired = new THREE.Vector3(pw.x - cx * back, up, pw.z - cz * back);
     } else {
       const look = 0.45 + Math.min(1, speed / 30) * 0.35;
-      target = new THREE.Vector3(p.pos.x + p.vel.x * look, 0, p.pos.z + p.vel.z * look);
+      target = new THREE.Vector3(pw.x + p.vel.x * look, 0, pw.z + p.vel.z * look);
       const height = (26 + speed * 0.42) * narrow;
       desired = new THREE.Vector3(target.x, height, target.z + height * 0.95);
     }
@@ -959,13 +984,16 @@ export class Renderer {
       .sort((a, b) => a.d - b.d);
     this.lampLights.forEach((light, i) => {
       const n = near[i];
-      light.position.set(n.l.x, n.l.y - 0.4, n.l.z);
+      const lw = toWorld(n.l);
+      light.position.set(lw.x, n.l.y - 0.4, lw.z);
       light.intensity = this.level >= 1 ? 70 : 0;
     });
 
     // Fade the walls that stand between the camera and the car.
+    // The cutaway works on the unbent positions, so give it the camera's grid spot.
     cutaway.uFocus.value.set(p.pos.x, 0, p.pos.z);
-    cutaway.uCam.value.copy(this.camPos);
+    const cg = toGrid({ x: this.camPos.x, z: this.camPos.z });
+    cutaway.uCam.value.set(cg.x, this.camPos.y, cg.z);
 
     // The endless city: keep the chunks around the car drawn, one new one a frame.
     this.streamChunks(p.pos.x, p.pos.z, 1);

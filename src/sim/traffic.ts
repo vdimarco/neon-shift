@@ -152,6 +152,18 @@ export class Traffic {
         best = nb;
       }
     }
+    // The nearest crossing may still be ahead of the car. Then the car is on
+    // the street leading into it, not the one leaving it: drive towards it,
+    // so a roadblock there counts as one ahead.
+    const u = edgeDir(this.city, from, best);
+    const p = nodePos(this.city, from);
+    const behind = { i: from.i - (best.i - from.i), j: from.j - (best.j - from.j) };
+    const ahead = (t.car.pos.x - p.x) * u.x + (t.car.pos.z - p.z) * u.z;
+    if (ahead < 0 && neighbours(this.city, from).some((nb) => same(nb, behind))) {
+      t.from = behind;
+      t.to = from;
+      return;
+    }
     t.from = from;
     t.to = best;
   }

@@ -544,6 +544,11 @@ export class Game {
         const c = nodePos(this.city, m.node);
         if (dist(c, this.player.pos) < 25) return false;
         const h = this.city.roadWidth / 2 - 0.5;
+        // A barrier cannot go up on top of a car already in the crossing: the
+        // car would be shoved out of the solid rect in one step.
+        const reach = h + PLAYER_CAR.radius + PLAYER_CAR.half;
+        const cars = [...this.traffic.cars.map((t) => t.car), ...this.units.map((u) => u.car), ...this.parked.map((p) => p.car)];
+        if (cars.some((car) => Math.abs(car.pos.x - c.x) < reach && Math.abs(car.pos.z - c.z) < reach)) return false;
         this.roadblocks.push({ node: m.node, rect: { minX: c.x - h, maxX: c.x + h, minZ: c.z - h, maxZ: c.z + h }, expires: this.time + 45 });
         return true;
       }
@@ -575,12 +580,17 @@ export class Game {
     // Spawn on a road node out of the player's sight, not too far away.
     let best: Vec2 | null = null;
     let bestD = Infinity;
+    // Never put the new car on top of one already in the crossing: two
+    // capsules plus a little room must fit between their centres.
+    const room = 2 * (PLAYER_CAR.radius + PLAYER_CAR.half) + 1;
+    const cars = [this.player, ...this.traffic.cars.map((t) => t.car), ...this.units.map((u) => u.car), ...this.parked.map((p) => p.car)];
     for (let i = this.city.i0; i <= this.city.i0 + this.city.n; i++) {
       for (let j = this.city.j0; j <= this.city.j0 + this.city.n; j++) {
         const p = nodePos(this.city, { i, j });
         const d = dist(p, this.player.pos);
         if (d < 110) continue;
         if (d < SIGHT_RANGE * 1.4 && lineOfSight(this.city, p, this.player.pos)) continue;
+        if (cars.some((car) => dist(car.pos, p) < room)) continue;
         const score = d + this.rng.range(0, 60);
         if (score < bestD) {
           bestD = score;
@@ -709,8 +719,23 @@ export class Game {
         const nz = dz / d;
         // A person is light: a car pushes them aside and does not slow.
         const share = a === 0 && this.onFoot ? 1 : 0.5;
+        const beforeA = A.pos;
         A.pos = { x: A.pos.x - nx * (r - d) * share, z: A.pos.z - nz * (r - d) * share };
-        B.pos = { x: B.pos.x + nx * (r - d) * (1 - share), z: B.pos.z + nz * (r - d) * (1 - share) };
+        let pushB = (r - d) * (1 - share);
+        if (a === 0 && this.onFoot) {
+          // Walls win: a person shoved into a building stays outside it, and
+          // the car takes the part of the shove the wall would not.
+          const vel = A.vel;
+          const damage = A.damage;
+          const spin = A.spin;
+          collide(A, PERSON_RADIUS, this.city, this.obstacles());
+          A.vel = vel;
+          A.damage = damage;
+          A.spin = spin;
+          const moved = -((A.pos.x - beforeA.x) * nx + (A.pos.z - beforeA.z) * nz);
+          pushB += Math.max(0, r - d - moved);
+        }
+        B.pos = { x: B.pos.x + nx * pushB, z: B.pos.z + nz * pushB };
         if (a === 0 && this.onFoot) {
           const rel = (A.vel.x - B.vel.x) * nx + (A.vel.z - B.vel.z) * nz;
           if (rel <= 0) continue;

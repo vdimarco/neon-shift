@@ -148,4 +148,23 @@ describe("on foot", () => {
     for (let k = 0; k < 300; k++) game.step(1 / 60, { ...idle, throttle: 1 });
     expect(game.player.pos.z).toBeLessThan(b.minZ);
   });
+
+  it("does not let the car you got out of shove you into a building", () => {
+    const city = generateCity(7);
+    const game = new Game(city, newCampaign());
+    game.selectJob(game.jobs[0].id);
+    const b = city.buildings[0].rect;
+    // Park against the wall with the driver's door facing it.
+    game.player.pos = { x: (b.minX + b.maxX) / 2, z: b.minZ - 1.05 };
+    game.player.heading = Math.PI;
+    game.player.vel = { x: 0, z: 0 };
+    game.step(1 / 60, { ...idle, exit: true });
+    expect(game.onFoot).toBe(true);
+    for (let k = 0; k < 60; k++) {
+      game.step(1 / 60, idle);
+      const p = game.player.pos;
+      const inside = p.x > b.minX && p.x < b.maxX && p.z > b.minZ && p.z < b.maxZ;
+      expect(inside).toBe(false);
+    }
+  });
 });

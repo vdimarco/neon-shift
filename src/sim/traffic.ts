@@ -152,6 +152,18 @@ export class Traffic {
         best = nb;
       }
     }
+    // The nearest crossing may still be ahead of the car. Then the car is on
+    // the street leading into it, not the one leaving it: drive towards it,
+    // so a roadblock there counts as one ahead.
+    const u = edgeDir(this.city, from, best);
+    const p = nodePos(this.city, from);
+    const behind = { i: from.i - (best.i - from.i), j: from.j - (best.j - from.j) };
+    const ahead = (t.car.pos.x - p.x) * u.x + (t.car.pos.z - p.z) * u.z;
+    if (ahead < 0 && neighbours(this.city, from).some((nb) => same(nb, behind))) {
+      t.from = behind;
+      t.to = from;
+      return;
+    }
     t.from = from;
     t.to = best;
   }
@@ -175,8 +187,14 @@ export class Traffic {
     let end = lanePoint(this.city, t.to, u);
     let toEnd = (end.x - c.pos.x) * u.x + (end.z - c.pos.z) * u.z;
 
+    // Roadblocks at both ends: there is no way out, so turning round would
+    // only flip the car back and forth. Pull up short of the barrier ahead
+    // and wait there until one of them lifts.
+    const boxedIn = closed.has(key(t.to)) && closed.has(key(t.from));
+    const waitAt = this.city.roadWidth / 2 + 6;
+
     // Roadblock ahead: turn round at once.
-    if (closed.has(key(t.to))) {
+    if (closed.has(key(t.to)) && !boxedIn) {
       [t.from, t.to] = [t.to, t.from];
       u = edgeDir(this.city, t.from, t.to);
       end = lanePoint(this.city, t.to, u);
@@ -185,7 +203,12 @@ export class Traffic {
 
     let target: Vec2;
     let want = CRUISE;
-    if (toEnd < 4) {
+    if (boxedIn) {
+      const start = lanePoint(this.city, t.from, u);
+      const along = (c.pos.x - start.x) * u.x + (c.pos.z - start.z) * u.z;
+      target = { x: start.x + u.x * (along + 9), z: start.z + u.z * (along + 9) };
+      want = toEnd <= waitAt ? 0 : Math.min(CRUISE, Math.max(TURN_SPEED, toEnd - waitAt));
+    } else if (toEnd < 4) {
       const next = this.nextNode(t, closed);
       t.from = t.to;
       t.to = next;
@@ -217,6 +240,8 @@ export class Traffic {
         t.braking = true;
       }
     }
+    // Waiting at the barrier counts as waiting for something in front.
+    if (boxedIn && toEnd <= waitAt) t.braking = true;
 
     const ang = Math.atan2(target.z - c.pos.z, target.x - c.pos.x);
     const steer = clamp(wrapAngle(ang - c.heading) * 2.4, -1, 1);

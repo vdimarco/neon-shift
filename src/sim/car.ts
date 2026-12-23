@@ -1,4 +1,4 @@
-import type { City } from "../city/city";
+import { type City, buildingsOutsideWindow } from "../city/city";
 import { Rect, Vec2, clamp, dirOf, dot } from "../core/math";
 import { impulse } from "./street";
 
@@ -98,6 +98,7 @@ export function stepCar(
   // Steering: none at a standstill, full at low speed, a little less when fast.
   const speedFactor = clamp(Math.abs(vf) / 6, 0, 1) * (1 - 0.35 * clamp(Math.abs(vf) / spec.maxSpeed, 0, 1));
   const steerBoost = input.handbrake ? 1.5 : 1;
+  const heading0 = car.heading;
   car.heading += clamp(input.steer, -1, 1) * spec.steerRate * speedFactor * steerBoost * Math.sign(vf || 1) * dt;
   // A crash can set the car spinning; the tyres scrub the spin off, faster with grip.
   if (car.spin) {
@@ -111,7 +112,52 @@ export function stepCar(
   car.vel = { x: f.x * vf + l.x * vl, z: f.z * vf + l.z * vl };
   car.pos = { x: car.pos.x + car.vel.x * dt, z: car.pos.z + car.vel.z * dt };
 
-  return { impact: collide(car, spec.radius, city, extraObstacles, spec.half) };
+  const impact = collide(car, spec.radius, city, extraObstacles, spec.half);
+
+  // A car wedged between walls cannot be pushed clear of both, so turning
+  // there would sink its nose or tail into a wall step by step, and that
+  // overlap would come out all at once later as a jump. Keep the old heading
+  // when the turn leaves the body deeper in the walls than it was.
+  if (car.heading !== heading0 && spec.half > 0) {
+    const near = nearRects(car.pos, spec.radius, spec.half, city, extraObstacles);
+    if (near.length > 0) {
+      const now = overlap(car.pos, car.heading, spec.radius, spec.half, near);
+      if (now > 1e-6 && now > overlap(car.pos, heading0, spec.radius, spec.half, near) + 1e-6) car.heading = heading0;
+    }
+  }
+  return { impact };
+}
+
+/** The walls near a capsule, picked the same way collide picks them. */
+function nearRects(pos: Vec2, radius: number, half: number, city: City, extra: readonly Rect[]): Rect[] {
+  const reach = radius + half;
+  const near: Rect[] = [];
+  const keep = (r: Rect) => {
+    if (pos.x < r.minX - reach || pos.x > r.maxX + reach) return;
+    if (pos.z < r.minZ - reach || pos.z > r.maxZ + reach) return;
+    near.push(r);
+  };
+  for (const b of city.buildings) keep(b.rect);
+  for (const b of buildingsOutsideWindow(city, pos, reach + radius)) keep(b.rect);
+  for (const r of extra) keep(r);
+  return near;
+}
+
+/** How deep the capsule's three circles sit in the walls, summed. */
+function overlap(pos: Vec2, heading: number, radius: number, half: number, rects: readonly Rect[]): number {
+  const f = dirOf(heading);
+  let total = 0;
+  for (const off of [half, 0, -half]) {
+    const px = pos.x + f.x * off;
+    const pz = pos.z + f.z * off;
+    for (const r of rects) {
+      const d = Math.hypot(px - clamp(px, r.minX, r.maxX), pz - clamp(pz, r.minZ, r.maxZ));
+      if (d >= radius) continue;
+      const inside = d < 1e-6 ? Math.min(px - r.minX, r.maxX - px, pz - r.minZ, r.maxZ - pz) : 0;
+      total += radius - d + inside;
+    }
+  }
+  return total;
 }
 
 /**
@@ -130,6 +176,7 @@ export function collide(car: CarState, radius: number, city: City, extra: readon
     near.push(r);
   };
   for (const b of city.buildings) keep(b.rect);
+  for (const b of buildingsOutsideWindow(city, car.pos, reach + radius)) keep(b.rect);
   for (const r of extra) keep(r);
   if (near.length === 0) return 0;
   const offsets = half > 0 ? [half, 0, -half] : [0];

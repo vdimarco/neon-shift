@@ -580,12 +580,17 @@ export class Game {
     // Spawn on a road node out of the player's sight, not too far away.
     let best: Vec2 | null = null;
     let bestD = Infinity;
+    // Never put the new car on top of one already in the crossing: two
+    // capsules plus a little room must fit between their centres.
+    const room = 2 * (PLAYER_CAR.radius + PLAYER_CAR.half) + 1;
+    const cars = [this.player, ...this.traffic.cars.map((t) => t.car), ...this.units.map((u) => u.car), ...this.parked.map((p) => p.car)];
     for (let i = this.city.i0; i <= this.city.i0 + this.city.n; i++) {
       for (let j = this.city.j0; j <= this.city.j0 + this.city.n; j++) {
         const p = nodePos(this.city, { i, j });
         const d = dist(p, this.player.pos);
         if (d < 110) continue;
         if (d < SIGHT_RANGE * 1.4 && lineOfSight(this.city, p, this.player.pos)) continue;
+        if (cars.some((car) => dist(car.pos, p) < room)) continue;
         const score = d + this.rng.range(0, 60);
         if (score < bestD) {
           bestD = score;

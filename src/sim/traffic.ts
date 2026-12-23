@@ -43,10 +43,10 @@ function lanePoint(city: City, n: Node, u: Vec2): Vec2 {
 
 function neighbours(city: City, n: Node): Node[] {
   const out: Node[] = [];
-  if (n.i > 0) out.push({ i: n.i - 1, j: n.j });
-  if (n.i < city.n) out.push({ i: n.i + 1, j: n.j });
-  if (n.j > 0) out.push({ i: n.i, j: n.j - 1 });
-  if (n.j < city.n) out.push({ i: n.i, j: n.j + 1 });
+  if (n.i > city.i0) out.push({ i: n.i - 1, j: n.j });
+  if (n.i < city.i0 + city.n) out.push({ i: n.i + 1, j: n.j });
+  if (n.j > city.j0) out.push({ i: n.i, j: n.j - 1 });
+  if (n.j < city.j0 + city.n) out.push({ i: n.i, j: n.j + 1 });
   return out;
 }
 
@@ -67,7 +67,7 @@ export class Traffic {
     let id = 1;
     let guard = 0;
     while (this.cars.length < count && guard++ < count * 20) {
-      const from = { i: this.rng.int(0, city.n), j: this.rng.int(0, city.n) };
+      const from = { i: city.i0 + this.rng.int(0, city.n), j: city.j0 + this.rng.int(0, city.n) };
       const opts = neighbours(city, from);
       const to = opts[this.rng.int(0, opts.length - 1)];
       const u = edgeDir(city, from, to);
@@ -95,6 +95,34 @@ export class Traffic {
     }
   }
 
+  /**
+   * Cars left far behind when the city window moves are put back on streets
+   * near the player, out of the way, so the streets around them stay busy.
+   */
+  recycle(player: Vec2) {
+    const step = this.city.blockSize + this.city.roadWidth;
+    for (const t of this.cars) {
+      if (dist(t.car.pos, player) < step * 4.5) continue;
+      for (let tries = 0; tries < 20; tries++) {
+        const from = { i: this.city.i0 + this.rng.int(0, this.city.n), j: this.city.j0 + this.rng.int(0, this.city.n) };
+        const a = nodePos(this.city, from);
+        const d = dist(a, player);
+        if (d < step * 2 || d > step * 4) continue;
+        const opts = neighbours(this.city, from);
+        const to = opts[this.rng.int(0, opts.length - 1)];
+        const u = edgeDir(this.city, from, to);
+        const pos = lanePoint(this.city, from, u);
+        if (this.cars.some((c) => c !== t && dist(c.car.pos, pos) < 12)) continue;
+        t.car = newCar(pos, Math.atan2(u.z, u.x));
+        t.car.vel = { x: u.x * CRUISE * 0.6, z: u.z * CRUISE * 0.6 };
+        t.from = from;
+        t.to = to;
+        t.stunned = 0;
+        break;
+      }
+    }
+  }
+
   /** A knocked car slides for a moment, then rejoins the nearest lane. */
   knock(t: TrafficCar) {
     t.stunned = 2.5;
@@ -109,8 +137,8 @@ export class Traffic {
   private rejoin(t: TrafficCar) {
     const step = this.city.blockSize + this.city.roadWidth;
     const o = this.city.roadWidth / 2;
-    const i = clamp(Math.round((t.car.pos.x - o) / step), 0, this.city.n);
-    const j = clamp(Math.round((t.car.pos.z - o) / step), 0, this.city.n);
+    const i = clamp(Math.round((t.car.pos.x - o) / step), this.city.i0, this.city.i0 + this.city.n);
+    const j = clamp(Math.round((t.car.pos.z - o) / step), this.city.j0, this.city.j0 + this.city.n);
     const from = { i, j };
     // Head to the neighbour that the car already points at.
     const f = { x: Math.cos(t.car.heading), z: Math.sin(t.car.heading) };

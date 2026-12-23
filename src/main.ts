@@ -12,6 +12,8 @@ const SAVE_KEY = "night-shift-campaign-v1";
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get("seed") ?? 2027) || 2027;
 const dispatchUrl = (import.meta.env.VITE_DISPATCH_URL as string | undefined) ?? "";
+// The radio voice lives beside the dispatcher on the same server.
+const voiceUrl = (import.meta.env.VITE_VOICE_URL as string | undefined) ?? (dispatchUrl ? dispatchUrl.replace(/dispatch\/?$/, "voice") : "");
 
 function loadCampaign(): Campaign {
   try {
@@ -38,6 +40,7 @@ const renderer = new Renderer(canvas, city, mobile);
 const hud = new Hud(city);
 const input = new Input(window);
 const audio = new Audio();
+audio.voiceUrl = voiceUrl;
 let game: Game;
 let endShown = false;
 
@@ -91,14 +94,15 @@ const lockQuality = params.get("q");
 if (lockQuality !== null) renderer.setLevel(Number(lockQuality));
 function watchFrameRate(dt: number) {
   if (document.hidden || lockQuality !== null) return;
-  if (dt > 1 / 40) slowFor += dt;
+  // Many phones hold 30 frames a second all the time; only step down below about 24.
+  if (dt > (mobile ? 1 / 24 : 1 / 40)) slowFor += dt;
   else slowFor = Math.max(0, slowFor - dt * 0.5);
-  if (dt < 1 / 58) fastFor += dt;
+  if (dt < (mobile ? 1 / 50 : 1 / 58)) fastFor += dt;
   else fastFor = 0;
-  if (slowFor > 3 && renderer.quality > 0) {
+  if (slowFor > (mobile ? 5 : 3) && renderer.quality > 0) {
     renderer.setLevel(renderer.quality - 1);
     slowFor = 0;
-  } else if (fastFor > 20 && renderer.quality < (mobile ? 1 : 2)) {
+  } else if (fastFor > (mobile ? 12 : 20) && renderer.quality < 2) {
     renderer.setLevel(renderer.quality + 1);
     fastFor = 0;
   }
@@ -107,6 +111,7 @@ function watchFrameRate(dt: number) {
 const STEP = 1 / 60;
 let acc = 0;
 let last = performance.now();
+let hitStop = 0;
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -120,22 +125,32 @@ function frame(now: number) {
     hud.toast(audio.muted ? "Sound off" : "Sound on");
   }
 
-  acc += dt;
+  // Hit-stop: the world nearly freezes for a moment so a crash lands.
+  if (hitStop > 0) hitStop -= dt;
+  acc += hitStop > 0 ? dt * 0.12 : dt;
   while (acc >= STEP) {
     game.step(STEP, input.read());
     acc -= STEP;
   }
 
+  for (const hit of renderer.takePedHits()) if (hit.player) game.pedestrianHit(hit.speed);
   for (const ev of game.events.splice(0)) {
     if (ev.type === "message") hud.toast(ev.text);
     if (ev.type === "radio") {
       hud.radio(ev.text, ev.source);
       audio.say(ev.text);
     }
+    if (ev.type === "street") {
+      renderer.knock(ev.hit.id, ev.hit.vx, ev.hit.vz, ev.hit.how);
+      if (ev.player) {
+        const v = Math.hypot(ev.hit.vx, ev.hit.vz);
+        audio.crash(Math.max(5, v * 0.6));
+        if (v > 12) hitStop = Math.max(hitStop, renderer.crash(v * 0.7, game.player.pos, { x: Math.cos(game.player.heading), z: Math.sin(game.player.heading) }));
+      }
+    }
     if (ev.type === "crash") {
       audio.crash(ev.speed);
-      renderer.crash(ev.speed, game.player.pos);
-      if (ev.speed > 10) navigator.vibrate?.(Math.min(120, ev.speed * 5));
+      hitStop = Math.max(hitStop, renderer.crash(ev.speed, game.player.pos, { x: Math.cos(game.player.heading), z: Math.sin(game.player.heading) }));
     }
   }
 
@@ -148,6 +163,7 @@ function frame(now: number) {
 
   const nearest = game.units.reduce((m, u) => Math.min(m, dist(u.car.pos, game.player.pos)), Infinity);
   audio.update(Math.hypot(game.player.vel.x, game.player.vel.z), nearest, game.time);
+  audio.urgency = Math.min(1, game.heat / 3);
   document.body.classList.toggle("menu", game.phase === "briefing" || endShown);
   hud.update(game, dt);
   renderer.render(game, dt);

@@ -1,5 +1,5 @@
-import { Rng } from "../core/rng";
-import { Rect, Vec2, dist, inRect, segmentHitsRect } from "../core/math";
+import { Rng } from "../core/rng.js";
+import { type Rect, type Vec2, dist, inRect, segmentHitsRect } from "../core/math.js";
 
 export type District = "downtown" | "port" | "ravine" | "residential";
 
@@ -29,7 +29,14 @@ export interface JobSite {
 
 export interface City {
   seed: number;
-  /** Blocks along each side. */
+  /**
+   * The city has no edge: every block of an endless grid comes from the seed
+   * and its own grid position. A City object holds the n by n window of it
+   * whose first block is (i0, j0); the game moves the window with the player.
+   */
+  i0: number;
+  j0: number;
+  /** Blocks along each side of the window. */
   n: number;
   blockSize: number;
   roadWidth: number;
@@ -39,19 +46,15 @@ export interface City {
   safehouses: Vec2[];
   jobs: JobSite[];
   spawn: Vec2;
-  /** Names of the north-south streets, by road index. */
+  /** Names of the window's north-south streets, from road i0 to i0 + n. */
   streetsNS: string[];
-  /** Names of the east-west avenues, by road index. */
+  /** Names of the window's east-west avenues, from road j0 to j0 + n. */
   streetsEW: string[];
 }
 
 const NS_NAMES = [
   "Larch", "Copper", "Fenwick", "Orchard", "Quarry", "Halyard",
   "Bellwood", "Tamarack", "Ashgrove", "Kestrel", "Millrace", "Juniper", "Corbel",
-];
-const EW_NAMES = [
-  "Lakeshore", "First", "Second", "Third", "Fourth", "Fifth",
-  "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh", "Twelfth",
 ];
 const JOB_NAMES = [
   "Pawn shop safe", "Jewellery counter", "Arcade cash box", "Pharmacy back room",
@@ -61,6 +64,9 @@ const JOB_NAMES = [
 
 export interface CityOptions {
   n?: number;
+  /** First block of the window along x and z. */
+  i0?: number;
+  j0?: number;
   blockSize?: number;
   roadWidth?: number;
 }
@@ -70,33 +76,90 @@ export function roadCenter(city: Pick<City, "blockSize" | "roadWidth">, i: numbe
   return i * (city.blockSize + city.roadWidth) + city.roadWidth / 2;
 }
 
+/** A 32-bit hash of the seed and grid numbers: the same inputs, the same value. */
+export function gridHash(seed: number, ...k: number[]): number {
+  let h = (seed ^ 0x9e3779b9) >>> 0;
+  for (const v of k) {
+    h = Math.imul(h ^ (v | 0), 0x85ebca6b) >>> 0;
+    h = (h ^ (h >>> 13)) >>> 0;
+    h = Math.imul(h, 0xc2b2ae35) >>> 0;
+    h = (h ^ (h >>> 16)) >>> 0;
+  }
+  return h;
+}
+const unit = (h: number) => h / 4294967296;
+
+/** Smooth value noise over the block grid, 0 to 1. */
+function gridNoise(seed: number, x: number, z: number): number {
+  const xi = Math.floor(x);
+  const zi = Math.floor(z);
+  const fx = x - xi;
+  const fz = z - zi;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sz = fz * fz * (3 - 2 * fz);
+  const c = (a: number, b: number) => unit(gridHash(seed, a, b));
+  const top = c(xi, zi) + (c(xi + 1, zi) - c(xi, zi)) * sx;
+  const bot = c(xi, zi + 1) + (c(xi + 1, zi + 1) - c(xi, zi + 1)) * sx;
+  return top + (bot - top) * sz;
+}
+
 /**
- * Build a city from a seed. The same seed always gives the same city.
- * Layout: an n by n grid of blocks between roads. The lake is the south edge,
- * the port is the bottom row, downtown is the middle and a ravine park runs
- * north to south through one column.
+ * What a block is. Downtown towers rise in clusters (one always stands near the
+ * start), the port's warehouses gather in their own patches, and a few blocks
+ * are snowy parks.
+ */
+export function districtAt(seed: number, ix: number, iz: number): District {
+  const d2 = (ix - 4) ** 2 + (iz - 4) ** 2;
+  const core = 0.45 * Math.exp(-d2 / 6);
+  const towers = gridNoise(seed + 11, ix / 5, iz / 5) * 0.8 + gridNoise(seed + 12, ix / 2.2, iz / 2.2) * 0.2 + core;
+  if (towers > 0.74) return "downtown";
+  if (gridNoise(seed + 21, ix / 6, iz / 6) > 0.74) return "port";
+  if (unit(gridHash(seed, ix, iz, 7)) < 0.06) return "ravine";
+  return "residential";
+}
+
+const ORDINALS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh", "Twelfth"];
+const mod = (a: number, m: number) => ((a % m) + m) % m;
+
+/** Name of north-south street number i, for any i. Names come round again with a part of town. */
+export function streetNameNS(i: number): string {
+  const base = NS_NAMES[mod(i, NS_NAMES.length)];
+  const lap = Math.floor(i / NS_NAMES.length);
+  return lap === 0 ? base : `${lap > 0 ? "East" : "West"} ${base}`;
+}
+
+/** Name of east-west avenue number j: Lakeshore, then First, Second... and on into numbers. */
+export function streetNameEW(j: number): string {
+  if (j === 0) return "Lakeshore";
+  const k = Math.abs(j);
+  const word = k <= ORDINALS.length ? ORDINALS[k - 1] : `${k}th`;
+  return j > 0 ? word : `North ${word}`;
+}
+
+/**
+ * Build the window of the endless city from a seed. The same seed and grid
+ * position always give the same block, so two windows that overlap agree.
  */
 export function generateCity(seed: number, opts: CityOptions = {}): City {
   const n = opts.n ?? 9;
+  const i0 = opts.i0 ?? 0;
+  const j0 = opts.j0 ?? 0;
   const blockSize = opts.blockSize ?? 44;
   const roadWidth = opts.roadWidth ?? 14;
-  const size = n * (blockSize + roadWidth) + roadWidth;
-  const rng = new Rng(seed);
-  const ravineCol = rng.int(1, n - 2);
-  const mid = (n - 1) / 2;
+  const step = blockSize + roadWidth;
+  const size = n * step + roadWidth;
 
   const blocks: Block[] = [];
   const buildings: Building[] = [];
+  const safehouses: Vec2[] = [];
 
-  for (let iz = 0; iz < n; iz++) {
-    for (let ix = 0; ix < n; ix++) {
-      const x0 = ix * (blockSize + roadWidth) + roadWidth;
-      const z0 = iz * (blockSize + roadWidth) + roadWidth;
+  for (let iz = j0; iz < j0 + n; iz++) {
+    for (let ix = i0; ix < i0 + n; ix++) {
+      const rng = new Rng(gridHash(seed, ix, iz));
+      const x0 = ix * step + roadWidth;
+      const z0 = iz * step + roadWidth;
       const rect: Rect = { minX: x0, maxX: x0 + blockSize, minZ: z0, maxZ: z0 + blockSize };
-      let district: District = "residential";
-      if (ix === ravineCol) district = "ravine";
-      else if (iz === n - 1) district = "port";
-      else if (Math.abs(ix - mid) <= 1.5 && Math.abs(iz - mid) <= 1.5) district = "downtown";
+      const district = districtAt(seed, ix, iz);
 
       let alley: Rect | null = null;
       if (district !== "ravine" && rng.chance(0.3)) {
@@ -104,6 +167,14 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
         alley = { minX: c - 3.5, maxX: c + 3.5, minZ: z0, maxZ: z0 + blockSize };
       }
       blocks.push({ ix, iz, rect, district, alley });
+
+      // One safehouse in every 3 by 3 patch of blocks, on the road beside a picked block.
+      const ci = Math.floor(ix / 3);
+      const cj = Math.floor(iz / 3);
+      const pick = gridHash(seed, ci, cj, 3) % 9;
+      if (ix - ci * 3 === pick % 3 && iz - cj * 3 === Math.floor(pick / 3) && !(ix === 4 && iz === 0)) {
+        safehouses.push({ x: ix * step + roadWidth / 2, z: z0 + blockSize / 2 });
+      }
 
       if (district === "ravine") {
         // Low rock outcrops in the park. Cars can weave between them.
@@ -158,17 +229,12 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
     }
   }
 
-  const spawn: Vec2 = { x: roadCenter({ blockSize, roadWidth }, Math.floor(n / 2)), z: roadCenter({ blockSize, roadWidth }, 0) };
-
-  // Safehouses: garage doors on roads near three corners, away from the spawn.
-  const safehouses: Vec2[] = [
-    { x: roadCenter({ blockSize, roadWidth }, 0), z: roadCenter({ blockSize, roadWidth }, n) - blockSize * 0.5 - roadWidth / 2 },
-    { x: roadCenter({ blockSize, roadWidth }, n), z: roadCenter({ blockSize, roadWidth }, n) - blockSize * 0.5 - roadWidth / 2 },
-    { x: roadCenter({ blockSize, roadWidth }, rng.pick([1, n - 1])), z: roadCenter({ blockSize, roadWidth }, Math.floor(n / 2)) + blockSize * 0.5 + roadWidth / 2 },
-  ];
+  const spawn: Vec2 = { x: roadCenter({ blockSize, roadWidth }, 4), z: roadCenter({ blockSize, roadWidth }, 0) };
 
   const city: City = {
     seed,
+    i0,
+    j0,
     n,
     blockSize,
     roadWidth,
@@ -178,12 +244,27 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
     safehouses,
     jobs: [],
     spawn,
-    streetsNS: NS_NAMES.slice(0, n + 1),
-    streetsEW: EW_NAMES.slice(0, n + 1),
+    streetsNS: Array.from({ length: n + 1 }, (_, k) => streetNameNS(i0 + k)),
+    streetsEW: Array.from({ length: n + 1 }, (_, k) => streetNameEW(j0 + k)),
   };
   city.jobs = jobsForNight(city, 1);
   return city;
 }
+
+/**
+ * Move a city window so its first block is (i0, j0), in place. Objects that
+ * hold the city keep working; everything in the window is rebuilt from the seed.
+ */
+export function moveWindow(city: City, i0: number, j0: number): void {
+  if (city.i0 === i0 && city.j0 === j0) return;
+  const next = generateCity(city.seed, { n: city.n, i0, j0, blockSize: city.blockSize, roadWidth: city.roadWidth });
+  const jobs = city.jobs;
+  Object.assign(city, next);
+  city.jobs = jobs;
+}
+
+/** Where the window's first road starts, along x and z. */
+export const windowOrigin = (city: City): Vec2 => ({ x: city.i0 * (city.blockSize + city.roadWidth), z: city.j0 * (city.blockSize + city.roadWidth) });
 
 /**
  * Three job offers for a night. The city stays the same all campaign, so the
@@ -196,8 +277,8 @@ export function jobsForNight(city: City, night: number): JobSite[] {
   const usedNames = new Set<string>();
   let guard = 0;
   while (jobs.length < 3 && guard++ < 400) {
-    const ix = rng.int(1, n - 1);
-    const iz = rng.int(1, n - 1);
+    const ix = city.i0 + rng.int(1, n - 1);
+    const iz = city.j0 + rng.int(1, n - 1);
     const pos: Vec2 = {
       x: roadCenter(city, ix),
       z: roadCenter(city, iz) + (rng.chance(0.5) ? 1 : -1) * blockSize * 0.3,
@@ -246,8 +327,10 @@ export function inAlley(city: City, p: Vec2): boolean {
   return !!bl?.alley && inRect(p, bl.alley);
 }
 
+/** True when the point is inside the current window of the city. */
 export function inBounds(city: City, p: Vec2): boolean {
-  return p.x >= 0 && p.x <= city.size && p.z >= 0 && p.z <= city.size;
+  const o = windowOrigin(city);
+  return p.x >= o.x && p.x <= o.x + city.size && p.z >= o.z && p.z <= o.z + city.size;
 }
 
 // ---- Road graph -----------------------------------------------------------
@@ -261,8 +344,8 @@ export const nodePos = (city: City, nd: Node): Vec2 => ({ x: roadCenter(city, nd
 
 export function nearestNode(city: City, p: Vec2): Node {
   const step = city.blockSize + city.roadWidth;
-  const i = Math.max(0, Math.min(city.n, Math.round((p.x - city.roadWidth / 2) / step)));
-  const j = Math.max(0, Math.min(city.n, Math.round((p.z - city.roadWidth / 2) / step)));
+  const i = Math.max(city.i0, Math.min(city.i0 + city.n, Math.round((p.x - city.roadWidth / 2) / step)));
+  const j = Math.max(city.j0, Math.min(city.j0 + city.n, Math.round((p.z - city.roadWidth / 2) / step)));
   return { i, j };
 }
 
@@ -284,7 +367,7 @@ export function roadPath(city: City, from: Vec2, to: Vec2, closed: ReadonlySet<s
       { i: cur.i, j: cur.j - 1 },
     ];
     for (const nb of nbrs) {
-      if (nb.i < 0 || nb.j < 0 || nb.i > city.n || nb.j > city.n) continue;
+      if (nb.i < city.i0 || nb.j < city.j0 || nb.i > city.i0 + city.n || nb.j > city.j0 + city.n) continue;
       const k = key(nb);
       if (prev.has(k) || closed.has(k)) continue;
       prev.set(k, cur);
@@ -305,7 +388,7 @@ export function roadPath(city: City, from: Vec2, to: Vec2, closed: ReadonlySet<s
 /** Street names for the nearest intersection, for radio lines. */
 export function crossStreets(city: City, p: Vec2): string {
   const nd = nearestNode(city, p);
-  return `${city.streetsNS[nd.i]} and ${city.streetsEW[nd.j]}`;
+  return `${streetNameNS(nd.i)} and ${streetNameEW(nd.j)}`;
 }
 
 export function compassHeading(dx: number, dz: number): string {

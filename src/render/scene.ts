@@ -2,35 +2,59 @@ import * as THREE from "three";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { City } from "../city/city";
+import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
-import { Life, Particles } from "./life";
+import { Debris, isDown } from "./debris";
+import { CAR_LAYER, Frame, MotionBlurPass, ScenePass, TAAPass, endFrame, filmSupported, looksBroken } from "./post";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { installHeightFog, pbrify, setDetail } from "./pbr";
+import { Impact } from "./impact";
+import { Life, Mover, Particles, PedHit, PersonMesh, Walker, makePerson, posePerson } from "./life";
+import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
 import { radial } from "./textures";
-import { WorldInfo, buildWorld, cutaway } from "./world";
+import { ROAD_TILE, WorldInfo, buildWorld, cutaway, makeRoad } from "./world";
+
+/** Blocks along each side of one drawn chunk, and how many chunks round the car stay drawn. */
+const CHUNK = 4;
+const CHUNK_RADIUS = 1;
 
 const TRAFFIC_LOOK: Record<string, CarLook> = { sedan: "sedan", taxi: "taxi", van: "van", plow: "plow" };
 
 /** Final touch in screen space: a vignette, a cool-shadow and warm-light grade, and a little film grain. */
 const GradeShader = {
-  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGrain: { value: 0.055 } },
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGrain: { value: 0.055 }, uPunch: { value: 0 } },
   vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uTime; uniform float uGrain; varying vec2 vUv;
+    uniform sampler2D tDiffuse; uniform float uTime; uniform float uGrain; uniform float uPunch; varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + uTime) * 43758.5453); }
     void main() {
-      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      vec3 c;
+      if (uPunch > 0.01) {
+        // A crash: zoom blur toward the centre, a colour fringe at the edges, a hot flash.
+        vec2 dir = vUv - 0.5;
+        vec3 acc = vec3(0.0);
+        for (int i = 0; i < 6; i++) {
+          vec2 q = vUv - dir * (float(i) / 6.0) * 0.06 * uPunch;
+          vec2 off = dir * 0.012 * uPunch;
+          acc += vec3(texture2D(tDiffuse, q + off).r, texture2D(tDiffuse, q).g, texture2D(tDiffuse, q - off).b);
+        }
+        c = acc / 6.0;
+        c += vec3(1.0, 0.82, 0.62) * 0.35 * uPunch * uPunch;
+      } else {
+        c = texture2D(tDiffuse, vUv).rgb;
+      }
       float l = dot(c, vec3(0.299, 0.587, 0.114));
       // Gritty grade: pull the colour down, cold shadows, sodium-warm highlights, crushed blacks.
       c = mix(vec3(l), c, 0.72);
       c = mix(c * vec3(0.86, 0.96, 1.08), c * vec3(1.1, 0.98, 0.84), smoothstep(0.12, 0.65, l));
       c = max(c - 0.015, 0.0) * 1.04;
       vec2 d = vUv - 0.5;
-      c *= 1.0 - dot(d, d) * 1.25;
+      c *= 1.0 - dot(d, d) * (1.25 + uPunch * 1.6);
       c += (hash(vUv * 1000.0) - 0.5) * uGrain;
       gl_FragColor = vec4(c, 1.0);
     }`,
@@ -108,13 +132,23 @@ export class Renderer {
   readonly camera: THREE.PerspectiveCamera;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
-  private world: WorldInfo;
   private life: Life;
   private player: CarMesh;
   private playerAlt: CarMesh;
   private headlight: THREE.SpotLight;
   private police = new Map<number, CarMesh>();
   private traffic = new Map<number, CarMesh>();
+  /** Empty cars standing in the street. */
+  private parked = new Map<number, CarMesh>();
+  /** A car taken off the street, rebuilt when the player takes another. */
+  private stolen: CarMesh | null = null;
+  private stolenKey = "";
+  /** The player on foot. */
+  private person: PersonMesh;
+  /** The AI-made person for the player on foot, once the files load. */
+  private playerPed: Ped | null = null;
+  /** AI-made people standing in for the walkers nearest the camera. */
+  private pedPool: Ped[] = [];
   private roadblocks = new Map<string, THREE.Group>();
   private jobMarker: THREE.Group;
   private safeMarkers: THREE.Group[] = [];
@@ -125,6 +159,58 @@ export class Renderer {
   private camPos = new THREE.Vector3();
   private camYaw = 0;
   private sky: THREE.Mesh;
+  private simCity!: City;
+  private road!: THREE.Mesh;
+  /** Loaded chunks of the endless city, by chunk grid key. */
+  private chunks = new Map<string, { group: THREE.Group; world: WorldInfo; life: Life }>();
+  private pointScale = 400;
+
+  /**
+   * Keep the chunks around (x, z) drawn: build missing ones nearest first, at
+   * most `budget` of them now, and drop chunks that fell far behind.
+   */
+  private streamChunks(x: number, z: number, budget: number) {
+    const c = this.simCity;
+    const span = CHUNK * (c.blockSize + c.roadWidth);
+    const ci = Math.floor(x / span);
+    const cj = Math.floor(z / span);
+    const want: Array<{ i: number; j: number; d: number }> = [];
+    for (let di = -CHUNK_RADIUS; di <= CHUNK_RADIUS; di++) {
+      for (let dj = -CHUNK_RADIUS; dj <= CHUNK_RADIUS; dj++) {
+        const i = ci + di;
+        const j = cj + dj;
+        if (this.chunks.has(`${i},${j}`)) continue;
+        want.push({ i, j, d: Math.hypot((i + 0.5) * span - x, (j + 0.5) * span - z) });
+      }
+    }
+    want.sort((a, b) => a.d - b.d);
+    for (const w of want.slice(0, budget)) {
+      const piece = generateCity(c.seed, { n: CHUNK, i0: w.i * CHUNK, j0: w.j * CHUNK, blockSize: c.blockSize, roadWidth: c.roadWidth });
+      const world = buildWorld(piece);
+      loadCityModels(piece, world);
+      const life = new Life(world, (c.seed * 13 + w.i * 7919 + w.j * 104729) >>> 0, this.mobile ? 0.6 : 1, false);
+      life.setScale(this.pointScale);
+      const group = new THREE.Group();
+      group.add(world.group, life.group);
+      pbrify(group);
+      this.scene.add(group);
+      this.chunks.set(`${w.i},${w.j}`, { group, world, life });
+    }
+    for (const [key, ch] of this.chunks) {
+      const [i, j] = key.split(",").map(Number);
+      if (Math.abs(i - ci) <= CHUNK_RADIUS + 1 && Math.abs(j - cj) <= CHUNK_RADIUS + 1) continue;
+      this.scene.remove(ch.group);
+      ch.group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh && !(o as THREE.Points).isPoints) return;
+        if (o.userData.shared) return;
+        mesh.geometry?.dispose();
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mt of mats) mt?.dispose();
+      });
+      this.chunks.delete(key);
+    }
+  }
   private reflector: Reflector;
   private lampLights: THREE.PointLight[] = [];
 
@@ -134,9 +220,9 @@ export class Renderer {
    * strongest in puddles and at low angles, rippled by the asphalt texture.
    */
   private wetRoad(mobile: boolean): Reflector {
-    const road = this.world.road;
+    const road = this.road;
     const geo = road.geometry as THREE.PlaneGeometry;
-    const scale = mobile ? 0.35 : 0.5;
+    const scale = mobile ? 0.45 : 0.5;
     const r = new Reflector(geo, {
       textureWidth: Math.round(window.innerWidth * scale),
       textureHeight: Math.round(window.innerHeight * scale),
@@ -218,8 +304,15 @@ export class Renderer {
     this.mobile = mobile;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? 1.5 : 1.75));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.25;
+    // AgX: a film-like curve that keeps colour in bright lights instead of
+    // clipping them to white, and rolls off highlights softly.
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.4;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Drawn once a frame, not again for the road mirror.
+    this.renderer.shadowMap.autoUpdate = false;
+    installHeightFog();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     // The chase camera sees down the street to the horizon: fade the far city into a
@@ -232,9 +325,23 @@ export class Renderer {
 
     // Cold moonlight from above, a warm bounce from the street lights below.
     this.scene.add(new THREE.HemisphereLight(0x6c7a96, 0x3a2a1c, 0.8));
-    const moon = new THREE.DirectionalLight(0xbfd0ff, 0.8);
+    // The moon casts the shadows: a box of shadow map that follows the car.
+    const moon = new THREE.DirectionalLight(0xbfd0ff, 0.9);
     moon.position.set(-200, 400, -150);
-    this.scene.add(moon);
+    moon.castShadow = true;
+    moon.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
+    const sc = moon.shadow.camera;
+    sc.left = -70;
+    sc.right = 70;
+    sc.top = 70;
+    sc.bottom = -70;
+    sc.near = 10;
+    sc.far = 900;
+    moon.shadow.bias = -0.0006;
+    moon.shadow.normalBias = 0.04;
+    moon.shadow.radius = 2.5;
+    this.scene.add(moon, moon.target);
+    this.moon = moon;
     // A soft fill from the camera's side so the walls that face the player are not black.
     const fill = new THREE.DirectionalLight(0x9aa6c0, 0.4);
     fill.position.set(60, 120, 400);
@@ -243,8 +350,10 @@ export class Renderer {
     this.scene.environment = nightEnvironment(this.renderer);
     this.scene.environmentIntensity = 0.6;
 
-    this.world = buildWorld(city);
-    this.scene.add(this.world.group);
+    this.simCity = city;
+    this.road = makeRoad(city.seed);
+    pbrify(this.road, { cast: false });
+    this.scene.add(this.road);
     this.reflector = this.wetRoad(mobile);
     // Real sodium lights at the lamps nearest the car, so the wet road shows their shine.
     for (let i = 0; i < 4; i++) {
@@ -252,23 +361,29 @@ export class Renderer {
       this.lampLights.push(l);
       this.scene.add(l);
     }
-    loadCityModels(city, this.world);
-    this.life = new Life(this.world, city.seed + 5, mobile ? 0.6 : 1);
+    // The falling snow follows the camera; walkers and steam come with each chunk.
+    this.life = new Life({ walks: [], vents: [], chimneys: [] }, city.seed + 5, mobile ? 0.6 : 1, true);
     this.scene.add(this.life.group);
+    this.scene.add(this.debris.group);
+    this.streamChunks(city.spawn.x, city.spawn.z, Infinity);
 
     loadCarModels();
     this.player = makeCar("player");
     this.playerAlt = makeCar("alt");
     this.playerAlt.group.visible = false;
     this.scene.add(this.player.group, this.playerAlt.group);
+    loadPeds();
+    this.person = makePerson();
+    this.person.group.visible = false;
+    this.scene.add(this.person.group);
     this.headlight = new THREE.SpotLight(0xfff1d0, 24, 40, 0.34, 0.8, 1.6);
     this.scene.add(this.headlight, this.headlight.target);
 
     this.jobMarker = this.makeBeacon(0xffb020);
     this.scene.add(this.jobMarker);
-    for (const s of city.safehouses) {
+    // Safehouse beacons: a pool that moves to the safehouses nearest the car.
+    for (let k = 0; k < 12; k++) {
       const m = this.makeBeacon(0x3ee07a);
-      m.position.set(s.x, 0, s.z);
       this.safeMarkers.push(m);
       this.scene.add(m);
     }
@@ -297,13 +412,35 @@ export class Renderer {
     this.heliCone.visible = false;
     this.scene.add(this.heliBody, this.heliCone);
 
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.25, 0.15, 1.05);
+    // The film pipeline: the scene in high range with its depth, then ambient
+    // occlusion and temporal anti-aliasing, motion blur, bloom on the bright
+    // parts only, filmic tone mapping, the colour grade and, at the lowest
+    // quality, a cheap edge smoother instead of TAA.
+    this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+    this.scenePass = new ScenePass(this.scene, this.camera, this.frame);
+    this.taa = new TAAPass(this.frame);
+    this.blur = new MotionBlurPass(this.frame);
+    // The plain way of drawing, kept for devices that cannot run the film pipeline.
+    this.plainPass = new RenderPass(this.scene, this.camera);
+    this.composer.addPass(this.plainPass);
+    this.composer.addPass(this.scenePass);
+    this.composer.addPass(this.taa);
+    this.composer.addPass(this.blur);
+    // Off on the live build until it runs smoothly on real devices. On in builds
+    // made with VITE_FILM_DEFAULT=1 (the test page); ?film=1 or ?film=0 picks.
+    const q = location.search;
+    const want = /[?&]film=1/.test(q) || (import.meta.env.VITE_FILM_DEFAULT === "1" && !/[?&]film=0/.test(q));
+    this.film = want && filmSupported(this.renderer);
+    // Bloom reads the high-range picture, so only what is brighter than white glows.
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.3, 0.55, 1.15);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(GradeShader);
     this.composer.addPass(this.grade);
+    // TAA smooths edges at the higher levels; at the lowest, a cheap screen pass does.
+    this.fxaa = new ShaderPass(FXAAShader);
+    this.fxaa.enabled = false;
+    this.composer.addPass(this.fxaa);
 
     // Tyre marks, snow spray and crash sparks.
     this.skids = new THREE.InstancedMesh(
@@ -315,12 +452,26 @@ export class Renderer {
     this.skids.frustumCulled = false;
     this.spray = new Particles(SPRAY, 0xeef3fb, 60);
     this.sparks = new Particles(SPARKS, 0xffb040, 24, true);
-    this.scene.add(this.skids, this.spray.points, this.sparks.points);
-    if (mobile) this.setLevel(1);
+    this.scene.add(this.skids, this.spray.points, this.sparks.points, this.impact.group);
+    this.setLevel(mobile ? 1 : 2);
   }
 
   private mobile: boolean;
+  private frame = new Frame();
+  private scenePass: ScenePass;
+  private taa: TAAPass;
+  private blur: MotionBlurPass;
+  private lastCam = new THREE.Vector3();
+  private lastCar: THREE.Vector3 | null = null;
+  private impact = new Impact();
+  private plainPass: RenderPass;
+  /** False when the film pipeline is off: unsupported, turned off by ?film=0, or found broken. */
+  private film = true;
+  private filmChecks = 0;
+  private brokenFrames?: number;
+  private moon!: THREE.DirectionalLight;
   private grade: ShaderPass;
+  private fxaa: ShaderPass;
   private level = 2;
   private skids: THREE.InstancedMesh;
   private skidNext = 0;
@@ -333,16 +484,55 @@ export class Renderer {
   private sparkVel = new Float32Array(SPARKS * 3);
   private sparkLife = new Float32Array(SPARKS);
   private shake = 0;
+  /** Street furniture that cars knocked down, falling and lying in the road. */
+  readonly debris = new Debris();
+
+  /** A car knocked a lamp, sign or bin over. */
+  knock(id: string, vx: number, vz: number, how: "fall" | "fly") {
+    this.debris.knock(id, vx, vz, how);
+  }
+
+  /** People knocked down since the game last asked. */
+  private pedHits: PedHit[] = [];
+
+  /** The people cars hit since the last call. */
+  takePedHits(): PedHit[] {
+    return this.pedHits.splice(0);
+  }
   private tmpM = new THREE.Matrix4();
   private tmpQ = new THREE.Quaternion();
 
   /** Drop the picture quality a step to keep the frame rate up on weaker devices. */
   setLevel(level: number) {
     this.level = Math.max(0, Math.min(2, level));
-    this.grade.enabled = this.level >= 2;
+    // The colour grade is one cheap pass and carries most of the gritty, filmic look, so it stays on at every level.
+    this.grade.enabled = true;
     this.bloom.enabled = this.level >= 1;
-    // Kept small: from behind the car a strong glow turned the headlights into one white blob.
-    this.bloom.strength = this.level >= 2 ? 0.28 : 0.22;
+    // Subtle: only real light sources glow, and from behind the car a strong
+    // glow turned the headlights into one white blob.
+    this.bloom.strength = this.level >= 2 ? 0.3 : 0.24;
+    // Film pipeline by level. 2: everything. 1: no ambient occlusion, smaller
+    // shadows. 0: no shadows, no TAA (a cheap edge pass instead), no blur.
+    this.plainPass.enabled = !this.film;
+    this.scenePass.enabled = this.film;
+    this.taa.enabled = this.film;
+    this.scenePass.taa = this.level >= 1;
+    this.taa.enabledTAA = this.level >= 1;
+    this.taa.ao = this.level >= 2 ? 0.55 : 0;
+    this.fxaa.enabled = this.level === 0 || !this.film;
+    this.blur.enabled = this.film && this.level >= 1;
+    // Shadows draw the city a second time, so only the film pipeline at full quality has them.
+    const shadows = this.film && this.level >= 2;
+    this.moon.castShadow = shadows;
+    this.renderer.shadowMap.enabled = shadows;
+    const sm = this.level >= 2 && !this.mobile ? 2048 : 1024;
+    if (this.moon.shadow.mapSize.x !== sm) {
+      this.moon.shadow.mapSize.set(sm, sm);
+      this.moon.shadow.map?.dispose();
+      this.moon.shadow.map = null;
+    }
+    setDetail(this.film && this.level >= 1);
+    this.frame.reset = true;
     // The road mirror renders the city a second time, so it goes first when frames run slow.
     this.reflectOn = this.level >= 1;
     this.reflectUniform.value = this.reflectOn ? 1 : 0;
@@ -357,10 +547,14 @@ export class Renderer {
     return this.level;
   }
 
-  /** A hard hit: sparks fly and the camera shakes. */
-  crash(speed: number, at: { x: number; z: number }) {
-    this.shake = Math.min(1.2, this.shake + speed / 25);
-    const n = Math.min(40, Math.round(speed * 2));
+  /**
+   * A hard hit: sparks, glass and smoke fly, the light flashes, the camera
+   * kicks and shakes, and the screen punches. Returns the hit-stop in seconds.
+   */
+  crash(speed: number, at: { x: number; z: number }, dir: { x: number; z: number } = { x: 0, z: 1 }): number {
+    this.shake = Math.min(1.6, this.shake + speed / 16);
+    const stop = this.impact.crash(speed, at, dir);
+    const n = Math.min(90, Math.round(speed * 4));
     for (let k = 0; k < n; k++) {
       const i = Math.floor(Math.random() * SPARKS);
       this.sparks.pos.set([at.x, 0.8, at.z], i * 3);
@@ -370,6 +564,7 @@ export class Renderer {
       this.sparkLife[i] = 0.4 + Math.random() * 0.5;
       this.sparks.size[i] = 0.25;
     }
+    return stop;
   }
 
   private effects(game: Game, dt: number) {
@@ -433,6 +628,9 @@ export class Renderer {
     }
     this.sparks.flush();
     this.shake = Math.max(0, this.shake - dt * 2.5);
+    const sp = Math.hypot(p.vel.x, p.vel.z);
+    this.impact.update(dt, game.onFoot ? null : { x: p.pos.x, z: p.pos.z, heading: p.heading, damage: p.damage, speed: sp });
+    this.grade.uniforms.uPunch.value = this.impact.punch;
   }
 
   private makeBeacon(color: number): THREE.Group {
@@ -454,16 +652,21 @@ export class Renderer {
 
   resize(w: number, h: number) {
     this.renderer.setSize(w, h, false);
-    const rs = (this.mobile ? 0.35 : 0.5) * Math.min(1.25, this.renderer.getPixelRatio());
+    const rs = (this.mobile ? 0.45 : 0.5) * Math.min(1.25, this.renderer.getPixelRatio());
     this.reflector.getRenderTarget().setSize(Math.max(64, Math.round(w * rs)), Math.max(64, Math.round(h * rs)));
     this.composer.setSize(w, h);
+    const pr = this.renderer.getPixelRatio();
+    this.fxaa.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
     this.bloom.resolution.set(w / 2, h / 2);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const px = (h * this.renderer.getPixelRatio()) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
+    this.pointScale = px;
     this.life.setScale(px);
+    for (const ch of this.chunks.values()) ch.life.setScale(px);
     this.spray.mat.uniforms.uScale.value = px;
     this.sparks.mat.uniforms.uScale.value = px;
+    this.impact.setScale(px);
   }
 
   private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number) {
@@ -477,6 +680,39 @@ export class Renderer {
     mesh.group.rotation.y = -heading;
     applyModel(mesh);
     flashCar(mesh, this.time, phase, braking);
+  }
+
+  /** Put the AI-made people on the walkers nearest the camera's focus. */
+  private syncPeds(dt: number) {
+    if (!pedsReady()) return;
+    const POOL = this.mobile ? 6 : 14;
+    while (this.pedPool.length < POOL) {
+      const ped = makePed(this.pedPool.length);
+      if (!ped) break;
+      this.pedPool.push(ped);
+      this.scene.add(ped.group);
+    }
+    const f = this.camTarget;
+    const near: Array<{ life: Life; i: number; w: Walker; d: number }> = [];
+    for (const ch of this.chunks.values()) {
+      ch.life.hidden.clear();
+      ch.life.walkers.forEach((w, i) => {
+        if (w.rag) return;
+        const d = (w.x - f.x) ** 2 + (w.z - f.z) ** 2;
+        if (d < 45 * 45) near.push({ life: ch.life, i, w, d });
+      });
+    }
+    near.sort((a, b) => a.d - b.d);
+    this.pedPool.forEach((ped, k) => {
+      const n = near[k];
+      ped.group.visible = !!n;
+      if (!n) return;
+      n.life.hidden.add(n.i);
+      ped.group.position.set(n.w.x, 0.3, n.w.z);
+      ped.group.rotation.y = n.w.yaw;
+      ped.group.scale.setScalar(n.w.height);
+      animatePed(ped, n.w.moving ? n.w.speed : 0, dt);
+    });
   }
 
   private prune(map: Map<number, CarMesh>, live: Set<number>) {
@@ -540,20 +776,75 @@ export class Renderer {
     const p = game.player;
     const speed = Math.hypot(p.vel.x, p.vel.z);
 
-    const active = game.swapped ? this.playerAlt : this.player;
-    const other = game.swapped ? this.player : this.playerAlt;
-    active.group.visible = true;
-    other.group.visible = false;
-    active.group.position.set(p.pos.x, 0, p.pos.z);
-    active.group.rotation.y = -p.heading;
-    const fx = Math.cos(p.heading);
-    const fz = Math.sin(p.heading);
-    const fwd = p.vel.x * fx + p.vel.z * fz;
-    applyModel(active);
-    flashCar(active, this.time, 0, fwd < this.lastFwd - 0.05 || Math.abs(fwd) < 0.5);
-    this.lastFwd = fwd;
-    this.headlight.position.set(p.pos.x + fx * 2, 1.4, p.pos.z + fz * 2);
-    this.headlight.target.position.set(p.pos.x + fx * 25, 0, p.pos.z + fz * 25);
+    // The car the player drives, or left standing when on foot.
+    const look = game.ride.look;
+    let active: CarMesh | null = null;
+    if (!game.onFoot) {
+      if (look === "player") active = this.player;
+      else if (look === "alt") active = this.playerAlt;
+      else {
+        const key = `${look}:${game.ride.color ?? ""}`;
+        if (key !== this.stolenKey) {
+          if (this.stolen) this.scene.remove(this.stolen.group);
+          this.stolen = makeCar(TRAFFIC_LOOK[look], look === "sedan" ? game.ride.color : undefined);
+          this.stolenKey = key;
+          this.scene.add(this.stolen.group);
+        }
+        active = this.stolen;
+      }
+    }
+    for (const m of [this.player, this.playerAlt, this.stolen]) if (m) m.group.visible = m === active;
+    // The car under the camera goes in the TAA and blur mask; models load late, so tag every frame.
+    if (active) active.group.traverse((o) => o.layers.enable(CAR_LAYER));
+    if (active && this.lastCar) this.frame.carDelta.set(p.pos.x - this.lastCar.x, 0, p.pos.z - this.lastCar.z);
+    else this.frame.carDelta.set(0, 0, 0);
+    if (active) (this.lastCar ??= new THREE.Vector3()).set(p.pos.x, 0, p.pos.z);
+    else this.lastCar = null;
+    // The moon's shadow box follows the car, moved in whole shadow-map texels so its edges do not crawl.
+    {
+      const texel = 140 / this.moon.shadow.mapSize.x;
+      const cx = Math.round(p.pos.x / texel) * texel;
+      const cz = Math.round(p.pos.z / texel) * texel;
+      this.moon.target.position.set(cx, 0, cz);
+      this.moon.position.set(cx - 200, 400, cz - 150);
+      this.moon.target.updateMatrixWorld();
+      if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
+    }
+    const v = game.vehicle;
+    const fx = Math.cos(v.heading);
+    const fz = Math.sin(v.heading);
+    if (active) {
+      active.group.position.set(p.pos.x, 0, p.pos.z);
+      active.group.rotation.y = -p.heading;
+      const fwd = p.vel.x * fx + p.vel.z * fz;
+      applyModel(active);
+      flashCar(active, this.time, 0, fwd < this.lastFwd - 0.05 || Math.abs(fwd) < 0.5);
+      this.lastFwd = fwd;
+    }
+    // Headlights stay on the car, driven or not.
+    this.headlight.position.set(v.pos.x + fx * 2, 1.4, v.pos.z + fz * 2);
+    this.headlight.target.position.set(v.pos.x + fx * 25, 0, v.pos.z + fz * 25);
+    if (!this.playerPed && pedsReady()) {
+      this.playerPed = makePed(0);
+      if (this.playerPed) this.scene.add(this.playerPed.group);
+    }
+    const body = this.playerPed ? this.playerPed.group : this.person.group;
+    this.person.group.visible = game.onFoot && !this.playerPed;
+    if (this.playerPed) this.playerPed.group.visible = game.onFoot;
+    if (game.onFoot) {
+      // The models face +z; heading 0 points along +x.
+      body.position.set(p.pos.x, 0.3, p.pos.z);
+      body.rotation.y = Math.PI / 2 - p.heading;
+      if (this.playerPed) animatePed(this.playerPed, speed, dt);
+      else posePerson(this.person, speed, dt);
+    }
+    const liveParked = new Set<number>();
+    for (const pc of game.parked) {
+      liveParked.add(pc.id);
+      const pl: CarLook = pc.look === "player" ? "player" : pc.look === "alt" ? "alt" : TRAFFIC_LOOK[pc.look];
+      this.syncCar(this.parked, pc.id, pl, pc.look === "sedan" ? pc.color : undefined, pc.car.pos, pc.car.heading, false, pc.id);
+    }
+    this.prune(this.parked, liveParked);
 
     // Police and city traffic.
     const livePolice = new Set<number>();
@@ -575,8 +866,11 @@ export class Renderer {
     if (game.job) this.jobMarker.position.set(game.job.pos.x, 0, game.job.pos.z);
     const pulse = 1 + Math.sin(this.time * 4) * 0.08;
     this.jobMarker.children[0].scale.set(pulse, pulse, pulse);
-    for (const m of this.safeMarkers) {
-      m.visible = game.phase === "escape";
+    const safes = [...this.simCity.safehouses].sort((a, b) => Math.hypot(a.x - p.pos.x, a.z - p.pos.z) - Math.hypot(b.x - p.pos.x, b.z - p.pos.z));
+    for (const [k, m] of this.safeMarkers.entries()) {
+      const sh = safes[k];
+      if (sh) m.position.set(sh.x, 0, sh.z);
+      m.visible = game.phase === "escape" && !!sh;
       const open = game.heat === 0;
       (m.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.opacity = open ? 0.95 : 0.25;
       (m.children[1] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.opacity = open ? 0.22 : 0.04;
@@ -616,10 +910,12 @@ export class Renderer {
       this.camYaw += dy * (1 - Math.exp(-dt * 3));
       const cx = Math.cos(this.camYaw);
       const cz = Math.sin(this.camYaw);
-      const back = (13 + speed * 0.22) * narrow;
-      const up = (7.5 + speed * 0.1) * Math.sqrt(narrow);
-      const ahead = 7 + speed * 0.35;
-      target = new THREE.Vector3(p.pos.x + cx * ahead, 1.2, p.pos.z + cz * ahead);
+      // On foot the camera comes in close behind the person's shoulder.
+      const foot = game.onFoot;
+      const back = foot ? 5.2 * narrow : (13 + speed * 0.22) * narrow;
+      const up = foot ? 2.7 * Math.sqrt(narrow) : (7.5 + speed * 0.1) * Math.sqrt(narrow);
+      const ahead = foot ? 3 : 7 + speed * 0.35;
+      target = new THREE.Vector3(p.pos.x + cx * ahead, foot ? 1.5 : 1.2, p.pos.z + cz * ahead);
       desired = new THREE.Vector3(p.pos.x - cx * back, up, p.pos.z - cz * back);
     } else {
       const look = 0.45 + Math.min(1, speed / 30) * 0.35;
@@ -639,11 +935,13 @@ export class Renderer {
     if (this.shake > 0) {
       const a = this.shake * this.shake;
       this.camera.position.x += (Math.random() - 0.5) * a * 1.6;
+      this.camera.position.y += (Math.random() - 0.5) * a * 0.8;
       this.camera.position.z += (Math.random() - 0.5) * a * 1.6;
     }
+    this.camera.position.add(this.impact.kick);
     this.camera.lookAt(this.camTarget);
     this.sky.position.copy(this.camera.position);
-    const fov = (this.view === "chase" ? 58 : 50) + Math.min(10, speed * 0.2);
+    const fov = (this.view === "chase" ? 58 : 50) + Math.min(10, speed * 0.2) + this.impact.fovKick;
     if (Math.abs(fov - this.camera.fov) > 0.05) {
       this.camera.fov = fov;
       this.camera.far = this.view === "chase" ? 320 : 1500;
@@ -651,7 +949,8 @@ export class Renderer {
     }
 
     // Move the real lamp lights to the four lamps nearest the car.
-    const near = this.world.lamps
+    const near = [...this.chunks.values()]
+      .flatMap((ch) => ch.world.lamps.filter((_, k) => !isDown(ch.world.lampIds[k])))
       .map((l) => ({ l, d: (l.x - p.pos.x) ** 2 + (l.z - p.pos.z) ** 2 }))
       .sort((a, b) => a.d - b.d);
     this.lampLights.forEach((light, i) => {
@@ -664,12 +963,45 @@ export class Renderer {
     cutaway.uFocus.value.set(p.pos.x, 0, p.pos.z);
     cutaway.uCam.value.copy(this.camPos);
 
-    this.world.update(this.time);
-    this.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed }, this.camTarget);
+    // The endless city: keep the chunks around the car drawn, one new one a frame.
+    this.streamChunks(p.pos.x, p.pos.z, 1);
+    const tile = ROAD_TILE;
+    this.road.position.set(Math.round(p.pos.x / tile) * tile, 0, Math.round(p.pos.z / tile) * tile);
+    this.reflector.position.copy(this.road.position);
+    // Every moving car can knock a person flying.
+    const movers: Mover[] = [];
+    const add = (c: { pos: { x: number; z: number }; vel: { x: number; z: number }; heading: number }, player = false) =>
+      movers.push({ x: c.pos.x, z: c.pos.z, vx: c.vel.x, vz: c.vel.z, heading: c.heading, player });
+    if (!game.onFoot) add(p, true);
+    for (const t of game.traffic.cars) add(t.car);
+    for (const u of game.units) add(u.car);
+    for (const ch of this.chunks.values()) {
+      ch.world.update(this.time);
+      this.pedHits.push(...ch.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed: game.onFoot ? 0 : speed }, this.camTarget, movers));
+    }
+    this.pedHits.push(...this.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed: game.onFoot ? 0 : speed }, this.camTarget, movers));
+    this.syncPeds(dt);
+    this.debris.update(dt);
 
     this.effects(game, dt);
     this.grade.uniforms.uTime.value = this.time % 10;
-    if (this.level === 0) this.renderer.render(this.scene, this.camera);
-    else this.composer.render(dt);
+    // A jump of the camera (a new night, a respawn) leaves no useful history.
+    if (this.camPos.distanceToSquared(this.lastCam) > 30 * 30) this.frame.reset = true;
+    this.lastCam.copy(this.camPos);
+    this.composer.render(dt);
+    endFrame(this.frame);
+    // Check the picture a few times early on. If the film pipeline draws
+    // black or broken pixels on this device, go back to the plain way.
+    if (this.film && this.filmChecks < 6 && this.time > 1.5 + this.filmChecks * 1.5) {
+      this.filmChecks++;
+      if (looksBroken(this.renderer, this.frame)) {
+        this.brokenFrames = (this.brokenFrames ?? 0) + 1;
+        if (this.brokenFrames >= 2) {
+          console.warn("Night Shift: film pipeline drew a broken picture here; using the plain one.");
+          this.film = false;
+          this.setLevel(this.level);
+        }
+      }
+    }
   }
 }

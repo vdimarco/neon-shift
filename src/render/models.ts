@@ -2,7 +2,9 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { City, District } from "../city/city";
-import { SHOP_NAMES, painter, signAtlas, storefronts, useArt } from "./textures";
+import { SHOP_NAMES, painter, signAtlas, storefronts, useArt } from "./texcache";
+import { blockFurniture } from "../city/furniture";
+import { registerPiece } from "./debris";
 import { WorldInfo, visualHeight, withCutaway } from "./world";
 
 /**
@@ -29,6 +31,14 @@ const PROPS = {
   pickup: { file: "prop-pickup.glb", height: 1.9 },
   wagon: { file: "prop-wagon.glb", height: 1.5 },
   news: { file: "prop-news.glb", height: 1.2 },
+  signal: { file: "prop-signal.glb", height: 4.6 },
+  bench: { file: "prop-bench.glb", height: 0.9 },
+  bin: { file: "prop-bin.glb", height: 1.05 },
+  mailbox: { file: "prop-mailbox.glb", height: 1.25 },
+  meter: { file: "prop-meter.glb", height: 1.35 },
+  stop: { file: "prop-stop.glb", height: 2.5 },
+  van: { file: "prop-van.glb", height: 2.6 },
+  booth: { file: "prop-booth.glb", height: 2.3 },
 };
 type PropKind = keyof typeof PROPS;
 
@@ -52,8 +62,18 @@ function toUnit(scene: THREE.Object3D, windows?: { file: string; seed: number })
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
     const mat = Array.isArray(m.material) ? m.material[0] : m.material;
-    const g = m.geometry.clone().applyMatrix4(m.matrixWorld).applyMatrix4(fit);
+    const g = m.geometry.clone();
     for (const name of Object.keys(g.attributes)) if (!["position", "normal", "uv"].includes(name)) g.deleteAttribute(name);
+    // Shrunk models store positions as normalised 16-bit numbers, which cannot hold
+    // world coordinates: turn every attribute into plain floats before moving it.
+    for (const name of Object.keys(g.attributes)) {
+      const a = g.getAttribute(name) as THREE.BufferAttribute;
+      if (a.array instanceof Float32Array && !a.normalized) continue;
+      const out = new Float32Array(a.count * a.itemSize);
+      for (let i = 0; i < a.count; i++) for (let k = 0; k < a.itemSize; k++) out[i * a.itemSize + k] = a.getComponent(i, k);
+      g.setAttribute(name, new THREE.BufferAttribute(out, a.itemSize));
+    }
+    g.applyMatrix4(m.matrixWorld).applyMatrix4(fit);
     if (!g.getAttribute("normal")) g.computeVertexNormals();
     const list = byMat.get(mat) ?? [];
     list.push(g.index ? g.toNonIndexed() : g);
@@ -126,17 +146,27 @@ export function loadGltf(url: string, done: (scene: THREE.Object3D | null) => vo
   );
 }
 
+const loads = new Map<string, Promise<Unit | null>>();
+/** Each model file is loaded once and shared by every chunk of the city. */
 function load(file: string, windows?: { file: string; seed: number }): Promise<Unit | null> {
-  return new Promise((resolve) => {
+  const known = loads.get(file);
+  if (known) return known;
+  const p = new Promise<Unit | null>((resolve) => {
     loadGltf(`${import.meta.env.BASE_URL}models/${file}`, (scene) => resolve(scene ? toUnit(scene, windows) : null));
   });
+  loads.set(file, p);
+  return p;
 }
 
-function instanced(unit: Unit, mats: THREE.Matrix4[], group: THREE.Group) {
+function instanced(unit: Unit, mats: THREE.Matrix4[], group: THREE.Group, ids?: string[]) {
   if (!mats.length) return;
   for (const part of unit.parts) {
     const mesh = new THREE.InstancedMesh(part.geo, part.mat, mats.length);
+    // The geometry and material are shared with other chunks: never dispose them with one.
+    mesh.userData.shared = true;
     mats.forEach((m, i) => mesh.setMatrixAt(i, m));
+    // Street furniture a car can knock down: remember which instance is which piece.
+    ids?.forEach((id, i) => registerPiece(id, mesh, i));
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
     group.add(mesh);
@@ -145,7 +175,7 @@ function instanced(unit: Unit, mats: THREE.Matrix4[], group: THREE.Group) {
 
 export function loadCityModels(city: City, world: WorldInfo): void {
   if (typeof document === "undefined") return;
-  const rnd = painter(city.seed * 13 + 9);
+  const rnd = painter((city.seed * 13 + 9 + city.i0 * 7919 + city.j0 * 104729) >>> 0);
   const kinds = Object.keys(BUILDINGS) as BuildingKind[];
   void Promise.all(kinds.map((k, i) => load(BUILDINGS[k].file, { file: BUILDINGS[k].file.replace(".glb", "-lit.png"), seed: 1 + i * 3.7 }))).then((units) => {
     const got = new Map<BuildingKind, Unit>();
@@ -233,34 +263,26 @@ export function loadCityModels(city: City, world: WorldInfo): void {
   void Promise.all(propKinds.map((k) => load(PROPS[k].file))).then((units) => {
     const group = new THREE.Group();
     const place = new Map<PropKind, THREE.Matrix4[]>();
+    const placeIds = new Map<PropKind, string[]>();
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    const put = (kind: PropKind, x: number, z: number, yaw: number) => {
-      const u = units[propKinds.indexOf(kind)];
-      if (!u) return;
-      const h = PROPS[kind].height;
-      const list = place.get(kind) ?? [];
-      list.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0.3, z), q.setFromAxisAngle(up, yaw), new THREE.Vector3(u.aspect.x * h, h, u.aspect.z * h)));
-      place.set(kind, list);
-    };
+    // The same list the simulation uses, so what you see is what you hit.
     for (const b of city.blocks) {
-      if (b.district === "ravine") continue;
-      const r = b.rect;
-      const e = 0.8; // from the curb
-      // Hydrants near two corners, newspaper boxes near another.
-      put("hydrant", r.minX + 4, r.minZ + e, 0);
-      put("hydrant", r.maxX - 4, r.maxZ - e, Math.PI);
-      if (b.district !== "port") put("news", r.maxX - 5, r.minZ + e, 0);
-      // A bus shelter on some blocks, along the south curb, facing the road.
-      if (b.district !== "port" && rnd() < 0.4) put("shelter", (r.minX + r.maxX) / 2 + (rnd() - 0.5) * 10, r.maxZ - 1.2, Math.PI);
-      // Dumpsters and parked cars along the alley walls, clear of the driving line.
-      if (b.alley) {
-        const a = b.alley;
-        put("dumpster", a.minX + 1, a.minZ + 8 + rnd() * 6, Math.PI / 2);
-        if (rnd() < 0.6) put(rnd() < 0.5 ? "pickup" : "wagon", a.maxX - 1.1, a.maxZ - 8 - rnd() * 8, Math.PI / 2);
+      for (const f of blockFurniture(city, b)) {
+        if (f.kind === "lamp") continue;
+        const kind = f.kind as PropKind;
+        const u = units[propKinds.indexOf(kind)];
+        if (!u) continue;
+        const h = PROPS[kind].height;
+        const list = place.get(kind) ?? [];
+        list.push(new THREE.Matrix4().compose(new THREE.Vector3(f.x, 0.3, f.z), q.setFromAxisAngle(up, f.yaw), new THREE.Vector3(u.aspect.x * h, h, u.aspect.z * h)));
+        place.set(kind, list);
+        const ids = placeIds.get(kind) ?? [];
+        ids.push(f.id);
+        placeIds.set(kind, ids);
       }
     }
-    for (const [kind, list] of place) instanced(units[propKinds.indexOf(kind)]!, list, group);
+    for (const [kind, list] of place) instanced(units[propKinds.indexOf(kind)]!, list, group, placeIds.get(kind));
     if (group.children.length) world.group.add(group);
   });
 }

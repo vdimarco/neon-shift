@@ -1,6 +1,6 @@
-import { City, compassHeading, crossStreets, nearestNode, nodePos } from "../city/city";
-import { Vec2, dist } from "../core/math";
-import { Rng } from "../core/rng";
+import { type City, compassHeading, crossStreets, nearestNode, nodePos } from "../city/city.js";
+import { type Vec2, dist } from "../core/math.js";
+import { Rng } from "../core/rng.js";
 
 /** What the dispatcher knows when it picks a move. It never sees more than the police do. */
 export interface DispatchView {

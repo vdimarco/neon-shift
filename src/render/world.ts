@@ -1,8 +1,10 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Building, City, District, roadCenter } from "../city/city";
+import { blockFurniture } from "../city/furniture";
 import { Rect } from "../core/math";
-import { SHOP_NAMES, asphalt, facade, painter, radial, roofTexture, signAtlas, snowGround, storefronts, useArt } from "./textures";
+import { registerPiece } from "./debris";
+import { SHOP_NAMES, asphalt, facade, painter, radial, roofTexture, signAtlas, snowGround, storefronts, useArt } from "./texcache";
 
 /**
  * Shared uniforms for the see-through cut. Walls between the camera and the
@@ -137,10 +139,10 @@ export interface WorldInfo {
   buildings: THREE.Group;
   /** Lots to draw buildings on (long lots already split), without the ravine. */
   lots: Building[];
-  /** The asphalt plane, which mirrors the city when it is wet. */
-  road: THREE.Mesh;
   /** Where each street lamp's head hangs, for the real lights near the car. */
   lamps: THREE.Vector3[];
+  /** The street furniture id of each lamp, in the same order. */
+  lampIds: string[];
   /** Called each frame to flicker signs and blink lights. */
   update(time: number): void;
   chimneys: THREE.Vector3[];
@@ -159,45 +161,38 @@ export function visualHeight(b: Building): number {
   return b.height * 0.75;
 }
 
-export function buildWorld(city: City): WorldInfo {
-  const group = new THREE.Group();
-  const rnd = painter(city.seed * 97 + 5);
-  const S = city.size;
-  const step = city.blockSize + city.roadWidth;
-
-  // ---- Ground: asphalt for the street grid, snow beyond, ice on the lake.
-  const asp = asphalt(city.seed);
-  asp.map.repeat.set(S / 24, S / 24);
+/**
+ * The asphalt under the whole city: one wide plane that the renderer keeps
+ * centred under the car, so the streets never run out. Its texture repeats
+ * every 24 m, so the plane moves in whole tiles and the asphalt never slides.
+ */
+export const ROAD_TILE = 24;
+export function makeRoad(seed: number, size = ROAD_TILE * 32): THREE.Mesh {
+  const asp = asphalt(seed);
+  asp.map.repeat.set(size / ROAD_TILE, size / ROAD_TILE);
   asp.rough.repeat.copy(asp.map.repeat);
   const road = new THREE.Mesh(
-    new THREE.PlaneGeometry(S, S),
+    new THREE.PlaneGeometry(size, size),
     new THREE.MeshStandardMaterial({ map: asp.map, roughnessMap: asp.rough, roughness: 0.5, metalness: 0.25, color: 0xaab0bf, envMapIntensity: 1.1 }),
   );
   road.rotation.x = -Math.PI / 2;
-  road.position.set(S / 2, 0, S / 2);
-  group.add(road);
   // The AI-made asphalt is darker than the painted one, so lift the tint when it arrives.
   useArt(asp.map, "asphalt.jpg", undefined, () => (road.material as THREE.MeshStandardMaterial).color.set(0xe2e6ee));
+  return road;
+}
 
-  const snowTex = snowGround(city.seed + 3);
-  const outsideTex = snowTex.clone();
-  outsideTex.repeat.set((S + 800) / 12, (S + 800) / 12);
-  const outside = new THREE.Mesh(new THREE.PlaneGeometry(S + 800, S + 800), new THREE.MeshStandardMaterial({ map: outsideTex, roughness: 1, color: 0x6f7c92 }));
-  outside.rotation.x = -Math.PI / 2;
-  outside.position.set(S / 2, -0.02, S / 2);
-  group.add(outside);
-
-  // The pier along the south edge and the frozen lake past it.
-  const pier = new THREE.Mesh(new THREE.BoxGeometry(S + 200, 0.4, 22), new THREE.MeshStandardMaterial({ color: 0x5a5f69, roughness: 0.9 }));
-  pier.position.set(S / 2, 0.1, S + 11);
-  group.add(pier);
-  const ice = new THREE.Mesh(
-    new THREE.PlaneGeometry(S + 800, 400),
-    new THREE.MeshStandardMaterial({ color: 0x223a57, roughness: 0.12, metalness: 0.4, emissive: 0x06101e }),
-  );
-  ice.rotation.x = -Math.PI / 2;
-  ice.position.set(S / 2, 0.01, S + 222);
-  group.add(ice);
+/**
+ * Draw one chunk of the endless city: the blocks of `city`, which is a small
+ * window of it, and the roads on their north and west sides. The roads on the
+ * far sides belong to the next chunks, so nothing is drawn twice.
+ */
+export function buildWorld(city: City): WorldInfo {
+  const group = new THREE.Group();
+  const rnd = painter((city.seed * 97 + 5 + city.i0 * 7919 + city.j0 * 104729) >>> 0);
+  const I0 = city.i0;
+  const J0 = city.j0;
+  const I1 = city.i0 + city.n; // first road of the next chunk, not drawn here
+  const J1 = city.j0 + city.n;
 
   // ---- Sidewalk plates and snowbanks.
   const walkTex = snowGround(city.seed + 9);
@@ -224,8 +219,9 @@ export function buildWorld(city: City): WorldInfo {
     }
     walks.push({ rect: { minX: b.rect.minX + 1.4, maxX: b.rect.maxX - 1.4, minZ: b.rect.minZ + 1.4, maxZ: b.rect.maxZ - 1.4 }, district: b.district, shops: 0 });
   }
-  group.add(new THREE.Mesh(mergeGeometries(plates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 0.7, color: 0x5d636d })));
-  group.add(new THREE.Mesh(mergeGeometries(parkPlates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 1, color: 0x8a94a2 })));
+  // A chunk may have no parks or no plain blocks, so add only what it has.
+  if (plates.length) group.add(new THREE.Mesh(mergeGeometries(plates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 0.7, color: 0x5d636d })));
+  if (parkPlates.length) group.add(new THREE.Mesh(mergeGeometries(parkPlates), new THREE.MeshStandardMaterial({ map: walkTex, roughness: 1, color: 0x8a94a2 })));
   if (alleys.length) group.add(new THREE.Mesh(mergeGeometries(alleys), new THREE.MeshStandardMaterial({ color: 0x26282e, roughness: 0.8 })));
 
   // Snowbanks ploughed against the curbs, with gaps at corners and alleys.
@@ -272,7 +268,7 @@ export function buildWorld(city: City): WorldInfo {
   // Ploughed snow goes grey and brown with grit; each heap gets its own shade.
   const bankMesh = new THREE.InstancedMesh(bankGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 }), banks.length);
   const bankShade = new THREE.Color();
-  const bankRnd = painter(city.seed + 77);
+  const bankRnd = painter((city.seed + 77 + city.i0 * 7919 + city.j0 * 104729) >>> 0);
   banks.forEach((mm, i) => {
     bankMesh.setMatrixAt(i, mm);
     const g = 0.26 + bankRnd() * 0.14;
@@ -284,22 +280,32 @@ export function buildWorld(city: City): WorldInfo {
   const paintY: THREE.BufferGeometry[] = [];
   const paintW: THREE.BufferGeometry[] = [];
   const half = city.roadWidth / 2;
-  for (let i = 0; i <= city.n; i++) {
-    const c = roadCenter(city, i);
-    for (let k = 0; k < city.n; k++) {
+  for (let i = I0; i < I1; i++) {
+    for (let k = J0; k < J1; k++) {
+      // North-south street i between crossings k and k + 1.
       const a = roadCenter(city, k) + half + 4;
       const bEnd = roadCenter(city, k + 1) - half - 4;
       for (let t = a; t < bEnd; t += 7) {
         const ns = new THREE.BoxGeometry(0.22, 0.02, 3.2);
-        ns.translate(c, 0.02, t + 1.6);
-        const ew = new THREE.BoxGeometry(3.2, 0.02, 0.22);
-        ew.translate(t + 1.6, 0.02, c);
-        paintY.push(ns, ew);
+        ns.translate(roadCenter(city, i), 0.02, t + 1.6);
+        paintY.push(ns);
       }
     }
   }
-  for (let i = 0; i <= city.n; i++) {
-    for (let j = 0; j <= city.n; j++) {
+  for (let j = J0; j < J1; j++) {
+    for (let k = I0; k < I1; k++) {
+      // East-west avenue j between crossings k and k + 1.
+      const a = roadCenter(city, k) + half + 4;
+      const bEnd = roadCenter(city, k + 1) - half - 4;
+      for (let t = a; t < bEnd; t += 7) {
+        const ew = new THREE.BoxGeometry(3.2, 0.02, 0.22);
+        ew.translate(t + 1.6, 0.02, roadCenter(city, j));
+        paintY.push(ew);
+      }
+    }
+  }
+  for (let i = I0; i < I1; i++) {
+    for (let j = J0; j < J1; j++) {
       const cx = roadCenter(city, i);
       const cz = roadCenter(city, j);
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -360,7 +366,7 @@ export function buildWorld(city: City): WorldInfo {
   // the city reads as many buildings, not a few big slabs. Collision still uses
   // the real lots, which these parts fill exactly.
   const parts: Building[] = [];
-  const splitRnd = painter(city.seed * 31 + 7);
+  const splitRnd = painter((city.seed * 31 + 7 + city.i0 * 7919 + city.j0 * 104729) >>> 0);
   for (const real of city.buildings) {
     const w = real.rect.maxX - real.rect.minX;
     const d = real.rect.maxZ - real.rect.minZ;
@@ -576,18 +582,20 @@ export function buildWorld(city: City): WorldInfo {
         metalness: k === "downtown" ? 0.5 : 0,
       }),
     );
-    buildings.add(new THREE.Mesh(mergeGeometries(wallGeos[k]), mat));
+    if (wallGeos[k].length) buildings.add(new THREE.Mesh(mergeGeometries(wallGeos[k]), mat));
   }
   const roofSnow = roofTexture(city.seed + 31);
   roofSnow.repeat.set(1 / 12, 1 / 12);
-  const roofAll = mergeGeometries(roofGeos);
-  // World-space UVs from x and z so the snow texture keeps its scale.
-  {
-    const pos = roofAll.getAttribute("position") as THREE.BufferAttribute;
-    const uv = roofAll.getAttribute("uv") as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i), pos.getZ(i));
+  if (roofGeos.length) {
+    const roofAll = mergeGeometries(roofGeos);
+    // World-space UVs from x and z so the snow texture keeps its scale.
+    {
+      const pos = roofAll.getAttribute("position") as THREE.BufferAttribute;
+      const uv = roofAll.getAttribute("uv") as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) uv.setXY(i, pos.getX(i), pos.getZ(i));
+    }
+    buildings.add(new THREE.Mesh(roofAll, withCutaway(new THREE.MeshStandardMaterial({ map: roofSnow, vertexColors: true, roughness: 0.85 }))));
   }
-  buildings.add(new THREE.Mesh(roofAll, withCutaway(new THREE.MeshStandardMaterial({ map: roofSnow, vertexColors: true, roughness: 0.85 }))));
   if (rockGeos.length) group.add(new THREE.Mesh(mergeGeometries(rockGeos), new THREE.MeshStandardMaterial({ color: 0x6a6e76, flatShading: true, roughness: 1 })));
 
   const shopTex = storefronts(city.seed + 21);
@@ -664,23 +672,10 @@ export function buildWorld(city: City): WorldInfo {
   // A thin glowing lens under the arm; a flat bright box read as a sticker up close.
   const lampGeo = new THREE.BoxGeometry(0.7, 0.08, 0.32).translate(0, -0.1, 0);
   // Each light: where the pole stands and which way its arm reaches (towards the road).
-  const lights: Array<{ p: THREE.Vector3; yaw: number }> = [];
-  const yawTo = (dx: number, dz: number) => Math.atan2(dz, -dx);
-  for (let i = 0; i <= city.n; i++) {
-    for (let j = 0; j <= city.n; j++) {
-      const cx = roadCenter(city, i);
-      const cz = roadCenter(city, j);
-      lights.push({ p: new THREE.Vector3(cx + half + 0.8, 0, cz + half + 0.8), yaw: yawTo(-1, -1) });
-      lights.push({ p: new THREE.Vector3(cx - half - 0.8, 0, cz - half - 0.8), yaw: yawTo(1, 1) });
-    }
-  }
-  for (let i = 0; i <= city.n; i++) {
-    for (let k = 0; k < city.n; k++) {
-      const c = roadCenter(city, i);
-      const mid = roadCenter(city, k) + step / 2;
-      lights.push({ p: new THREE.Vector3(c + half + 0.8, 0, mid), yaw: yawTo(-1, 0) });
-      lights.push({ p: new THREE.Vector3(mid, 0, c - half - 0.8), yaw: yawTo(0, 1) });
-    }
+  // The list is shared with the simulation, which crashes cars into the poles.
+  const lights: Array<{ p: THREE.Vector3; yaw: number; id: string }> = [];
+  for (const b of city.blocks) {
+    for (const f of blockFurniture(city, b)) if (f.kind === "lamp") lights.push({ p: new THREE.Vector3(f.x, 0, f.z), yaw: f.yaw, id: f.id });
   }
   const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshStandardMaterial({ color: 0x4a505b, roughness: 0.6, metalness: 0.4 }), lights.length);
   const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffb060).multiplyScalar(1.6) });
@@ -706,7 +701,9 @@ export function buildWorld(city: City): WorldInfo {
   const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(3.4, 7.7, 16, 1, true), coneMat, lights.length);
   const up = new THREE.Vector3(0, 1, 0);
   const lampHeads: THREE.Vector3[] = [];
-  lights.forEach(({ p, yaw }, k) => {
+  const lampIds: string[] = [];
+  lights.forEach(({ p, yaw, id }, k) => {
+    lampIds.push(id);
     // The pole's arm runs along local -x; turn it to face the road.
     q.setFromAxisAngle(up, yaw);
     m.compose(p, q, sc.set(1, 1, 1));
@@ -724,6 +721,11 @@ export function buildWorld(city: City): WorldInfo {
   // The solid cone shapes read as props, not light, so they stay out of the scene.
   void cones;
   group.add(poles, lamps, pools);
+  lights.forEach(({ id }, k) => {
+    registerPiece(id, poles, k);
+    registerPiece(id, lamps, k);
+    registerPiece(id, pools, k, false);
+  });
 
   // ---- Holiday lights strung across downtown streets.
   const bulbs: Array<{ p: THREE.Vector3; c: THREE.Color }> = [];
@@ -804,68 +806,9 @@ export function buildWorld(city: City): WorldInfo {
     group.add(glow);
   }
 
-  // ---- The port: cranes and stacked containers on the pier.
-  const containers: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
-  const contColors = [0xb03a2e, 0x2e6bb0, 0xd08a1a, 0x3a8a4a, 0x8a8f96, 0x6b2e8a].map((h) => new THREE.Color(h));
-  for (let x = 20; x < S - 20; x += 14) {
-    if (rnd() < 0.35) continue;
-    const stack = 1 + Math.floor(rnd() * 3);
-    for (let s = 0; s < stack; s++) {
-      containers.push({
-        m: new THREE.Matrix4().compose(new THREE.Vector3(x + (rnd() - 0.5) * 2, 1.45 + s * 2.6, S + 8 + rnd() * 6), new THREE.Quaternion(), new THREE.Vector3(12, 2.6, 2.5)),
-        c: contColors[Math.floor(rnd() * contColors.length)],
-      });
-    }
-  }
-  const contMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.7 }), containers.length);
-  containers.forEach((cc, i) => {
-    contMesh.setMatrixAt(i, cc.m);
-    contMesh.setColorAt(i, cc.c);
-  });
-  group.add(contMesh);
-  const craneGeo = mergeGeometries([
-    new THREE.BoxGeometry(1.2, 34, 1.2).translate(-5, 17, -4),
-    new THREE.BoxGeometry(1.2, 34, 1.2).translate(5, 17, -4),
-    new THREE.BoxGeometry(1.2, 34, 1.2).translate(-5, 17, 4),
-    new THREE.BoxGeometry(1.2, 34, 1.2).translate(5, 17, 4),
-    new THREE.BoxGeometry(12, 2, 46).translate(0, 34, 12),
-    new THREE.BoxGeometry(5, 4, 5).translate(0, 31, -2),
-  ]);
-  const craneMat = new THREE.MeshStandardMaterial({ color: 0xc9561c, roughness: 0.6 });
-  for (let x = 60; x < S; x += 150) {
-    const crane = new THREE.Mesh(craneGeo, craneMat);
-    crane.position.set(x, 0, S + 12);
-    group.add(crane);
-    beacons.push(new THREE.Vector3(x, 35.5, S + 34));
-  }
   const beaconMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 8, 6), beaconMat, beacons.length);
   beacons.forEach((p, i) => beaconMesh.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)));
   buildings.add(beaconMesh);
-
-  // The city goes on past the map edge: a ring of lit towers in the haze.
-  const far: THREE.BufferGeometry[] = [];
-  const farTile: [number, number] = styles.downtown.tile;
-  const place = (x: number, z: number) => {
-    const fw = 18 + rnd() * 26;
-    const fd = 18 + rnd() * 26;
-    const fh = 18 + rnd() * 60;
-    const fg = wallBox(fw, fh, fd, farTile, rnd(), 0);
-    fg.translate(x, fh / 2, z);
-    far.push(colorize(fg, new THREE.Color().setHSL(0, 0, 0.6 + rnd() * 0.3)));
-  };
-  for (let x = -260; x < S + 260; x += 36 + rnd() * 20) {
-    place(x, -40 - rnd() * 200);
-  }
-  for (let z = 0; z < S + 10; z += 36 + rnd() * 20) {
-    place(-40 - rnd() * 200, z);
-    place(S + 40 + rnd() * 200, z);
-  }
-  group.add(
-    new THREE.Mesh(
-      mergeGeometries(far),
-      new THREE.MeshStandardMaterial({ map: styles.downtown.map, emissiveMap: styles.downtown.glow, emissive: 0xffffff, emissiveIntensity: 0.7, vertexColors: true, roughness: 0.6 }),
-    ),
-  );
 
   // Manhole steam vents in the busier districts.
   const vents: THREE.Vector3[] = [];
@@ -879,8 +822,8 @@ export function buildWorld(city: City): WorldInfo {
   return {
     group,
     buildings,
-    road,
     lamps: lampHeads,
+    lampIds,
     lots: parts.filter((b) => b.district !== "ravine"),
     chimneys,
     vents,

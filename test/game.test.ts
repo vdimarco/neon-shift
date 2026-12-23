@@ -61,3 +61,91 @@ describe("a full night", () => {
     }
   });
 });
+
+describe("endless city", () => {
+  it("keeps the city round the player however far they drive", () => {
+    const city = generateCity(77);
+    const game = new Game(city, newCampaign());
+    game.selectJob(game.jobs[0].id);
+    const dt = 1 / 60;
+    // Drive east along avenue 0 for 3 km, a step at a time.
+    for (let k = 0; k < 600; k++) {
+      game.player.pos = { x: game.player.pos.x + 5, z: city.spawn.z };
+      game.player.vel = { x: 0, z: 0 };
+      game.step(dt, { throttle: 0, steer: 0, handbrake: false, swap: false });
+    }
+    const step = city.blockSize + city.roadWidth;
+    const bi = Math.floor(game.player.pos.x / step);
+    expect(game.player.pos.x).toBeGreaterThan(2900);
+    expect(bi).toBeGreaterThanOrEqual(city.i0 + 2);
+    expect(bi).toBeLessThanOrEqual(city.i0 + city.n - 2);
+    // The streets round the player have traffic again.
+    const near = game.traffic.cars.filter((c) => dist(c.car.pos, game.player.pos) < step * 5);
+    expect(near.length).toBeGreaterThan(5);
+    expect(city.safehouses.length).toBeGreaterThan(4);
+  });
+});
+
+describe("on foot", () => {
+  const idle = { throttle: 0, steer: 0, handbrake: false, swap: false };
+
+  it("gets out, walks, and gets back into the same car", () => {
+    const game = new Game(generateCity(7), newCampaign());
+    game.selectJob(game.jobs[0].id);
+    const car = game.player;
+    game.step(1 / 60, { ...idle, exit: true });
+    expect(game.onFoot).toBe(true);
+    expect(game.parked.length).toBe(1);
+    expect(game.player).not.toBe(car);
+    const start = { ...game.player.pos };
+    for (let k = 0; k < 60; k++) game.step(1 / 60, { ...idle, throttle: 1 });
+    const walked = dist(start, game.player.pos);
+    expect(walked).toBeGreaterThan(1);
+    expect(walked).toBeLessThan(5);
+    // Walk back and get in.
+    game.player.pos = { x: car.pos.x + 1.5, z: car.pos.z };
+    game.step(1 / 60, { ...idle, exit: true });
+    expect(game.onFoot).toBe(false);
+    expect(game.player).toBe(car);
+    expect(game.parked.length).toBe(0);
+  });
+
+  it("does not let you out at speed", () => {
+    const game = new Game(generateCity(7), newCampaign());
+    game.selectJob(game.jobs[0].id);
+    game.player.vel = { x: 20, z: 0 };
+    game.step(1 / 60, { ...idle, exit: true });
+    expect(game.onFoot).toBe(false);
+  });
+
+  it("takes a car from a driver in traffic", () => {
+    const game = new Game(generateCity(7), newCampaign());
+    game.selectJob(game.jobs[0].id);
+    game.step(1 / 60, { ...idle, exit: true });
+    const t = game.traffic.cars[0];
+    game.player.pos = { x: t.car.pos.x + 1, z: t.car.pos.z };
+    const before = game.traffic.cars.length;
+    game.step(1 / 60, { ...idle, exit: true });
+    expect(game.onFoot).toBe(false);
+    expect(game.player).toBe(t.car);
+    expect(game.ride.look).toBe(t.kind);
+    expect(game.traffic.cars.length).toBe(before - 1);
+    expect(game.stolen).toBe(1);
+    // The old car stays in the street, empty.
+    expect(game.parked.length).toBe(1);
+    for (let k = 0; k < 120; k++) game.step(1 / 60, { ...idle, throttle: 1 });
+    expect(dist(t.car.pos, game.parked[0].car.pos)).toBeGreaterThan(3);
+  });
+
+  it("does not walk through buildings", () => {
+    const city = generateCity(7);
+    const game = new Game(city, newCampaign());
+    game.selectJob(game.jobs[0].id);
+    game.step(1 / 60, { ...idle, exit: true });
+    const b = city.buildings[0].rect;
+    game.player.pos = { x: (b.minX + b.maxX) / 2, z: b.minZ - 2 };
+    game.player.heading = Math.PI / 2;
+    for (let k = 0; k < 300; k++) game.step(1 / 60, { ...idle, throttle: 1 });
+    expect(game.player.pos.z).toBeLessThan(b.minZ);
+  });
+});

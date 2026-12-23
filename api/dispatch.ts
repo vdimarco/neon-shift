@@ -2,7 +2,7 @@
  * Serverless entry for the AI dispatcher (Vercel-style web handler).
  * Settings come from environment variables; see the README.
  */
-import { handlerFromEnv } from "../server/dispatchCore";
+import { handlerFromEnv } from "../server/dispatchCore.js";
 
 let handler: ((req: Request) => Promise<Response>) | undefined;
 const get = () => (handler ??= handlerFromEnv(process.env));

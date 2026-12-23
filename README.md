@@ -109,7 +109,9 @@ Settings (environment variables):
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | none | Key for the Claude API. Keep it on the server only. |
+| `GEMINI_API_KEY` | none | Key for the Gemini API. When set, the dispatcher uses Gemini (`DISPATCH_MODEL`, default `gemini-3.8-flash`) and the radio voice is read by Gemini's speech model (`VOICE_MODEL`, default `gemini-3.8-flash-tts`). Keep it on the server only. |
+| `ANTHROPIC_API_KEY` | none | Key for the Claude API, used by the dispatcher when no Gemini key is set. Keep it on the server only. |
+| `VOICE_DAILY_CALLS` | 3000 | Radio lines read per day, all players together. Past it, the game uses the browser's own speech. |
 | `DISPATCH_MODEL` | `claude-opus-5-5` | Model for the dispatcher |
 | `DISPATCH_DAILY_CALLS` | `2000` | Model calls allowed per day, all players together |
 | `DISPATCH_MIN_GAP_MS` | `2000` | Least time between calls from one address |

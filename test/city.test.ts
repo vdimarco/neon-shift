@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildingAt, generateCity, jobsForNight, moveWindow, nearestNode, roadCenter, roadPath, streetNameEW, streetNameNS } from "../src/city/city";
+import { buildingAt, generateCity, jobsForNight, moveWindow, nearestNode, roadCenter, roadPath, streetNameEW, streetNameNS , edgeKey } from "../src/city/city";
 
 describe("city generator", () => {
   it("builds the same city from the same seed", () => {
@@ -55,6 +55,7 @@ describe("city generator", () => {
 
   it("routes around a closed intersection", () => {
     const city = generateCity(8);
+    city.closedEdges = new Set();
     const from = { x: roadCenter(city, 2), z: roadCenter(city, 2) };
     const to = { x: roadCenter(city, 4), z: roadCenter(city, 2) };
     const open = roadPath(city, from, to);
@@ -99,5 +100,25 @@ describe("city generator", () => {
     expect(streetNameNS(-2)).toContain("West");
     const c = roadCenter(city, 34);
     for (let t = city.j0 * 58; t <= city.j0 * 58 + city.size; t += 2) expect(buildingAt(city, { x: c, z: t })).toBeNull();
+  });
+
+  it("has roadworks, ice, ramps and curved park roads, and routes round roadworks", () => {
+    let works = 0, ice = 0, ramps = 0, arcs = 0;
+    for (let seed = 1; seed <= 6; seed++) {
+      const c = generateCity(seed);
+      works += c.works.length;
+      ice += c.ice.length;
+      ramps += c.ramps.length;
+      arcs += c.arcs.length;
+      for (const w of c.works) expect(c.closedEdges.has(w.edge)).toBe(true);
+    }
+    expect(works).toBeGreaterThan(0);
+    expect(ice).toBeGreaterThan(0);
+    expect(ramps).toBeGreaterThan(0);
+    expect(arcs).toBeGreaterThan(0);
+    const city = generateCity(8);
+    city.closedEdges = new Set([edgeKey({ i: 2, j: 2 }, { i: 3, j: 2 })]);
+    const path = roadPath(city, { x: roadCenter(city, 2), z: roadCenter(city, 2) }, { x: roadCenter(city, 3), z: roadCenter(city, 2) });
+    expect(path.length).toBeGreaterThan(3);
   });
 });

@@ -224,7 +224,9 @@ export class Game {
 
   /** All roadblock rects, for collisions. */
   obstacles(): Rect[] {
-    return this.roadblocks.map((r) => r.rect);
+    const out = this.roadblocks.map((r) => r.rect);
+    for (const w of this.city.works) out.push(w.rect);
+    return out;
   }
 
   step(dt: number, input: PlayerInput = { ...NO_INPUT, swap: false }) {

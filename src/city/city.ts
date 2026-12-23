@@ -27,6 +27,33 @@ export interface JobSite {
   risk: number;
 }
 
+/** A curved road through a park: part of a circle, drivable like any road. */
+export interface Arc {
+  cx: number;
+  cz: number;
+  r: number;
+  /** Start and end angle in radians (a0 < a1), measured from +x toward +z. */
+  a0: number;
+  a1: number;
+  /** Width of the paved road. */
+  w: number;
+}
+
+/** Roadworks: a barrier across a road segment, which closes it. */
+export interface Works {
+  rect: Rect;
+  /** The closed road segment, as an edge key from edgeKey(). */
+  edge: string;
+  /** True when the barrier runs across a north-south street. */
+  ns: boolean;
+}
+
+/** A jump ramp on a road, rising toward dir. */
+export interface Ramp {
+  rect: Rect;
+  dir: Vec2;
+}
+
 export interface City {
   seed: number;
   /**
@@ -50,6 +77,19 @@ export interface City {
   streetsNS: string[];
   /** Names of the window's east-west avenues, from road j0 to j0 + n. */
   streetsEW: string[];
+  /** Curved park roads. */
+  arcs: Arc[];
+  /** Roadworks barriers, and the road segments they close. */
+  works: Works[];
+  closedEdges: Set<string>;
+  /** Black ice: patches of road with almost no grip. */
+  ice: Rect[];
+  ramps: Ramp[];
+}
+
+/** Key of the road segment between two neighbouring intersections, the same either way round. */
+export function edgeKey(a: { i: number; j: number }, b: { i: number; j: number }): string {
+  return a.i < b.i || (a.i === b.i && a.j < b.j) ? `${a.i},${a.j}|${b.i},${b.j}` : `${b.i},${b.j}|${a.i},${a.j}`;
 }
 
 const NS_NAMES = [
@@ -114,7 +154,10 @@ export function districtAt(seed: number, ix: number, iz: number): District {
   const towers = gridNoise(seed + 11, ix / 5, iz / 5) * 0.8 + gridNoise(seed + 12, ix / 2.2, iz / 2.2) * 0.2 + core;
   if (towers > 0.74) return "downtown";
   if (gridNoise(seed + 21, ix / 6, iz / 6) > 0.74) return "port";
-  if (unit(gridHash(seed, ix, iz, 7)) < 0.06) return "ravine";
+  // Parks come in belts, so a curved park road often leads into the next one.
+  if (gridNoise(seed + 31, ix / 3.5, iz / 3.5) > 0.72 || unit(gridHash(seed, ix, iz, 7)) < 0.05) {
+    if (Math.abs(ix - 4) + Math.abs(iz) > 1) return "ravine";
+  }
   return "residential";
 }
 
@@ -152,6 +195,49 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
   const blocks: Block[] = [];
   const buildings: Building[] = [];
   const safehouses: Vec2[] = [];
+  const arcs: Arc[] = [];
+  const ramps: Ramp[] = [];
+  const works: Works[] = [];
+  const ice: Rect[] = [];
+  const closedEdges = new Set<string>();
+
+  // Road segments: roadworks close some, black ice coats others, a few have ramps.
+  // Each segment is decided from its own grid position, so windows agree.
+  for (let j = j0; j <= j0 + n; j++) {
+    for (let i = i0; i <= i0 + n; i++) {
+      for (const ns of [false, true]) {
+        // ns false: the segment from (i, j) east to (i + 1, j). ns true: from (i, j) south to (i, j + 1).
+        if (!ns && i === i0 + n) continue;
+        if (ns && j === j0 + n) continue;
+        const h = unit(gridHash(seed, i, j, ns ? 41 : 43));
+        const cx = ns ? i * step + roadWidth / 2 : (i + 0.5) * step + roadWidth / 2;
+        const cz = ns ? (j + 0.5) * step + roadWidth / 2 : j * step + roadWidth / 2;
+        // Keep the start clear.
+        const nearStart = Math.abs(i - 4) <= 1 && Math.abs(j) <= 1;
+        if (h < 0.07 && !nearStart) {
+          const half = roadWidth / 2;
+          const rect: Rect = ns
+            ? { minX: cx - half, maxX: cx + half, minZ: cz - 0.6, maxZ: cz + 0.6 }
+            : { minX: cx - 0.6, maxX: cx + 0.6, minZ: cz - half, maxZ: cz + half };
+          const edge = edgeKey({ i, j }, ns ? { i, j: j + 1 } : { i: i + 1, j });
+          works.push({ rect, edge, ns });
+          closedEdges.add(edge);
+        } else if (h < 0.17) {
+          // A sheet of black ice, most of the segment long.
+          const len = rng01(seed, i, j, ns ? 45 : 47) * 18 + 12;
+          const half = roadWidth / 2 - 0.5;
+          ice.push(ns ? { minX: cx - half, maxX: cx + half, minZ: cz - len / 2, maxZ: cz + len / 2 } : { minX: cx - len / 2, maxX: cx + len / 2, minZ: cz - half, maxZ: cz + half });
+        } else if (h < 0.2 && !nearStart) {
+          // A ramp in one lane, facing the way that lane drives.
+          const fwd = unit(gridHash(seed, i, j, 49)) < 0.5 ? 1 : -1;
+          const lane = fwd * (roadWidth / 4);
+          const rx = ns ? cx - lane : cx;
+          const rz = ns ? cz : cz + lane;
+          ramps.push({ rect: { minX: rx - 2.2, maxX: rx + 2.2, minZ: rz - 2.2, maxZ: rz + 2.2 }, dir: ns ? { x: 0, z: fwd } : { x: fwd, z: 0 } });
+        }
+      }
+    }
+  }
 
   for (let iz = j0; iz < j0 + n; iz++) {
     for (let ix = i0; ix < i0 + n; ix++) {
@@ -177,13 +263,39 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
       }
 
       if (district === "ravine") {
-        // Low rock outcrops in the park. Cars can weave between them.
-        const rocks = rng.int(2, 4);
+        // Two curved roads sweep through the park, each linking the middles of
+        // two sides round a corner, so a car can cut across without the grid.
+        const h = blockSize / 2;
+        const flip = rng.chance(0.5);
+        const corners = flip
+          ? [
+              { cx: x0, cz: z0, a0: 0 },
+              { cx: x0 + blockSize, cz: z0 + blockSize, a0: Math.PI },
+            ]
+          : [
+              { cx: x0 + blockSize, cz: z0, a0: Math.PI / 2 },
+              { cx: x0, cz: z0 + blockSize, a0: -Math.PI / 2 },
+            ];
+        const mine: Arc[] = corners.map((c) => ({ cx: c.cx, cz: c.cz, r: h, a0: c.a0, a1: c.a0 + Math.PI / 2, w: 9 }));
+        arcs.push(...mine);
+        // A jump ramp at the start of some park roads.
+        if (rng.chance(0.45)) {
+          const a = mine[0];
+          const t = a.a0 + 0.35;
+          const px = a.cx + Math.cos(t) * a.r;
+          const pz = a.cz + Math.sin(t) * a.r;
+          ramps.push({ rect: { minX: px - 2.2, maxX: px + 2.2, minZ: pz - 2.2, maxZ: pz + 2.2 }, dir: { x: -Math.sin(t), z: Math.cos(t) } });
+        }
+        const onArc = (x: number, z: number, pad: number) =>
+          mine.some((a) => Math.abs(Math.hypot(x - a.cx, z - a.cz) - a.r) < a.w / 2 + pad);
+        // Low rock outcrops in the park, clear of the roads. Cars can weave between them.
+        const rocks = rng.int(2, 5);
         for (let k = 0; k < rocks; k++) {
           const w = rng.range(4, 8);
           const d = rng.range(4, 8);
           const cx = rng.range(x0 + 6, x0 + blockSize - 6);
           const cz = rng.range(z0 + 6, z0 + blockSize - 6);
+          if (onArc(cx, cz, Math.max(w, d) / 2 + 1)) continue;
           buildings.push({
             rect: { minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 },
             height: rng.range(1.5, 3),
@@ -246,6 +358,11 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
     spawn,
     streetsNS: Array.from({ length: n + 1 }, (_, k) => streetNameNS(i0 + k)),
     streetsEW: Array.from({ length: n + 1 }, (_, k) => streetNameEW(j0 + k)),
+    arcs,
+    works,
+    closedEdges,
+    ice,
+    ramps,
   };
   city.jobs = jobsForNight(city, 1);
   return city;
@@ -349,7 +466,15 @@ export function nearestNode(city: City, p: Vec2): Node {
   return { i, j };
 }
 
-/** Shortest node path on the road grid (all roads are two-way and open). */
+/** True when p is on black ice. */
+export function onIce(city: Pick<City, "ice">, p: Vec2): boolean {
+  for (const r of city.ice) if (p.x >= r.minX && p.x <= r.maxX && p.z >= r.minZ && p.z <= r.maxZ) return true;
+  return false;
+}
+
+const rng01 = (seed: number, ...k: number[]) => unit(gridHash(seed, ...k));
+
+/** Shortest node path on the road grid. Closed intersections and roadworks are avoided. */
 export function roadPath(city: City, from: Vec2, to: Vec2, closed: ReadonlySet<string> = new Set()): Vec2[] {
   const a = nearestNode(city, from);
   const b = nearestNode(city, to);
@@ -369,7 +494,7 @@ export function roadPath(city: City, from: Vec2, to: Vec2, closed: ReadonlySet<s
     for (const nb of nbrs) {
       if (nb.i < city.i0 || nb.j < city.j0 || nb.i > city.i0 + city.n || nb.j > city.j0 + city.n) continue;
       const k = key(nb);
-      if (prev.has(k) || closed.has(k)) continue;
+      if (prev.has(k) || closed.has(k) || city.closedEdges?.has(edgeKey(cur, nb))) continue;
       prev.set(k, cur);
       queue.push(nb);
     }

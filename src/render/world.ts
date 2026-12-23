@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Building, City, District, roadCenter } from "../city/city";
+import { blockFurniture } from "../city/furniture";
 import { Rect } from "../core/math";
+import { registerPiece } from "./debris";
 import { SHOP_NAMES, asphalt, facade, painter, radial, roofTexture, signAtlas, snowGround, storefronts, useArt } from "./texcache";
 
 /**
@@ -139,6 +141,8 @@ export interface WorldInfo {
   lots: Building[];
   /** Where each street lamp's head hangs, for the real lights near the car. */
   lamps: THREE.Vector3[];
+  /** The street furniture id of each lamp, in the same order. */
+  lampIds: string[];
   /** Called each frame to flicker signs and blink lights. */
   update(time: number): void;
   chimneys: THREE.Vector3[];
@@ -185,7 +189,6 @@ export function makeRoad(seed: number, size = ROAD_TILE * 32): THREE.Mesh {
 export function buildWorld(city: City): WorldInfo {
   const group = new THREE.Group();
   const rnd = painter((city.seed * 97 + 5 + city.i0 * 7919 + city.j0 * 104729) >>> 0);
-  const step = city.blockSize + city.roadWidth;
   const I0 = city.i0;
   const J0 = city.j0;
   const I1 = city.i0 + city.n; // first road of the next chunk, not drawn here
@@ -669,29 +672,10 @@ export function buildWorld(city: City): WorldInfo {
   // A thin glowing lens under the arm; a flat bright box read as a sticker up close.
   const lampGeo = new THREE.BoxGeometry(0.7, 0.08, 0.32).translate(0, -0.1, 0);
   // Each light: where the pole stands and which way its arm reaches (towards the road).
-  const lights: Array<{ p: THREE.Vector3; yaw: number }> = [];
-  const yawTo = (dx: number, dz: number) => Math.atan2(dz, -dx);
-  for (let i = I0; i < I1; i++) {
-    for (let j = J0; j < J1; j++) {
-      const cx = roadCenter(city, i);
-      const cz = roadCenter(city, j);
-      lights.push({ p: new THREE.Vector3(cx + half + 0.8, 0, cz + half + 0.8), yaw: yawTo(-1, -1) });
-      lights.push({ p: new THREE.Vector3(cx - half - 0.8, 0, cz - half - 0.8), yaw: yawTo(1, 1) });
-    }
-  }
-  for (let i = I0; i < I1; i++) {
-    for (let k = J0; k < J1; k++) {
-      const c = roadCenter(city, i);
-      const mid = roadCenter(city, k) + step / 2;
-      lights.push({ p: new THREE.Vector3(c + half + 0.8, 0, mid), yaw: yawTo(-1, 0) });
-    }
-  }
-  for (let j = J0; j < J1; j++) {
-    for (let k = I0; k < I1; k++) {
-      const c = roadCenter(city, j);
-      const mid = roadCenter(city, k) + step / 2;
-      lights.push({ p: new THREE.Vector3(mid, 0, c - half - 0.8), yaw: yawTo(0, 1) });
-    }
+  // The list is shared with the simulation, which crashes cars into the poles.
+  const lights: Array<{ p: THREE.Vector3; yaw: number; id: string }> = [];
+  for (const b of city.blocks) {
+    for (const f of blockFurniture(city, b)) if (f.kind === "lamp") lights.push({ p: new THREE.Vector3(f.x, 0, f.z), yaw: f.yaw, id: f.id });
   }
   const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshStandardMaterial({ color: 0x4a505b, roughness: 0.6, metalness: 0.4 }), lights.length);
   const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffb060).multiplyScalar(1.6) });
@@ -717,7 +701,9 @@ export function buildWorld(city: City): WorldInfo {
   const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(3.4, 7.7, 16, 1, true), coneMat, lights.length);
   const up = new THREE.Vector3(0, 1, 0);
   const lampHeads: THREE.Vector3[] = [];
-  lights.forEach(({ p, yaw }, k) => {
+  const lampIds: string[] = [];
+  lights.forEach(({ p, yaw, id }, k) => {
+    lampIds.push(id);
     // The pole's arm runs along local -x; turn it to face the road.
     q.setFromAxisAngle(up, yaw);
     m.compose(p, q, sc.set(1, 1, 1));
@@ -735,6 +721,11 @@ export function buildWorld(city: City): WorldInfo {
   // The solid cone shapes read as props, not light, so they stay out of the scene.
   void cones;
   group.add(poles, lamps, pools);
+  lights.forEach(({ id }, k) => {
+    registerPiece(id, poles, k);
+    registerPiece(id, lamps, k);
+    registerPiece(id, pools, k, false);
+  });
 
   // ---- Holiday lights strung across downtown streets.
   const bulbs: Array<{ p: THREE.Vector3; c: THREE.Color }> = [];
@@ -832,6 +823,7 @@ export function buildWorld(city: City): WorldInfo {
     group,
     buildings,
     lamps: lampHeads,
+    lampIds,
     lots: parts.filter((b) => b.district !== "ravine"),
     chimneys,
     vents,

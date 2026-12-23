@@ -10,6 +10,7 @@ import { City, generateCity } from "../city/city";
 import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
+import { Debris, isDown } from "./debris";
 import { Life, Mover, Particles, PedHit, PersonMesh, Walker, makePerson, posePerson } from "./life";
 import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
 import { radial } from "./textures";
@@ -323,6 +324,7 @@ export class Renderer {
     // The falling snow follows the camera; walkers and steam come with each chunk.
     this.life = new Life({ walks: [], vents: [], chimneys: [] }, city.seed + 5, mobile ? 0.6 : 1, true);
     this.scene.add(this.life.group);
+    this.scene.add(this.debris.group);
     this.streamChunks(city.spawn.x, city.spawn.z, Infinity);
 
     loadCarModels();
@@ -412,6 +414,14 @@ export class Renderer {
   private sparkVel = new Float32Array(SPARKS * 3);
   private sparkLife = new Float32Array(SPARKS);
   private shake = 0;
+  /** Street furniture that cars knocked down, falling and lying in the road. */
+  readonly debris = new Debris();
+
+  /** A car knocked a lamp, sign or bin over. */
+  knock(id: string, vx: number, vz: number, how: "fall" | "fly") {
+    this.debris.knock(id, vx, vz, how);
+  }
+
   /** People knocked down since the game last asked. */
   private pedHits: PedHit[] = [];
 
@@ -820,7 +830,7 @@ export class Renderer {
 
     // Move the real lamp lights to the four lamps nearest the car.
     const near = [...this.chunks.values()]
-      .flatMap((ch) => ch.world.lamps)
+      .flatMap((ch) => ch.world.lamps.filter((_, k) => !isDown(ch.world.lampIds[k])))
       .map((l) => ({ l, d: (l.x - p.pos.x) ** 2 + (l.z - p.pos.z) ** 2 }))
       .sort((a, b) => a.d - b.d);
     this.lampLights.forEach((light, i) => {
@@ -851,6 +861,7 @@ export class Renderer {
     }
     this.pedHits.push(...this.life.update(dt, this.time, { x: p.pos.x, z: p.pos.z, speed: game.onFoot ? 0 : speed }, this.camTarget, movers));
     this.syncPeds(dt);
+    this.debris.update(dt);
 
     this.effects(game, dt);
     this.grade.uniforms.uTime.value = this.time % 10;

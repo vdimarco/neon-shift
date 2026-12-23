@@ -1,5 +1,6 @@
 import type { City } from "../city/city";
 import { Rect, Vec2, clamp, dirOf, dot } from "../core/math";
+import { impulse } from "./street";
 
 export interface CarSpec {
   maxSpeed: number;
@@ -36,6 +37,8 @@ export interface CarState {
   heading: number;
   /** 0 to 100. A car at 100 is wrecked. */
   damage: number;
+  /** Turn rate a crash gave the car, rad/s. The tyres scrub it off. */
+  spin?: number;
 }
 
 export interface CarInput {
@@ -96,6 +99,12 @@ export function stepCar(
   const speedFactor = clamp(Math.abs(vf) / 6, 0, 1) * (1 - 0.35 * clamp(Math.abs(vf) / spec.maxSpeed, 0, 1));
   const steerBoost = input.handbrake ? 1.5 : 1;
   car.heading += clamp(input.steer, -1, 1) * spec.steerRate * speedFactor * steerBoost * Math.sign(vf || 1) * dt;
+  // A crash can set the car spinning; the tyres scrub the spin off, faster with grip.
+  if (car.spin) {
+    car.heading += car.spin * dt;
+    car.spin *= Math.exp(-(input.handbrake ? 1.2 : 2.6) * dt);
+    if (Math.abs(car.spin) < 0.02) car.spin = 0;
+  }
 
   // Velocity stays in the old frame. The nose turns first and the tyres
   // pull the car round over the next steps, which is what makes it slide.
@@ -155,16 +164,16 @@ export function collide(car: CarState, radius: number, city: City, extra: readon
         depth = radius - d;
       }
       car.pos = { x: car.pos.x + nx * depth, z: car.pos.z + nz * depth };
-      const into = car.vel.x * nx + car.vel.z * nz;
+      // The point of the car's skin that touched, and how fast it went into the wall.
+      const rx = px - nx * radius - car.pos.x;
+      const rz = pz - nz * radius - car.pos.z;
+      const spin = car.spin ?? 0;
+      const into = (car.vel.x - spin * rz) * nx + (car.vel.z + spin * rx) * nz;
       if (into < 0) {
         impact = Math.max(impact, -into);
-        // Remove the speed into the wall and scrape a little off the rest.
-        car.vel = { x: (car.vel.x - into * nx) * 0.85, z: (car.vel.z - into * nz) * 0.85 };
-        // An end that hits first swings the car round.
-        if (off !== 0) {
-          const torque = (f.x * off * nz - f.z * off * nx) / Math.max(0.5, Math.abs(off));
-          car.heading += clamp(torque * -into * 0.012, -0.2, 0.2);
-        }
+        // A real hit: the car stops at that point, bounces a little, scrapes along
+        // the wall, and swings about the corner that struck.
+        impulse(car, rx, rz, -nx, -nz, -into, 0.12, 0.35);
       }
     }
   }

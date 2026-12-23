@@ -134,6 +134,10 @@ function frame(now: number) {
       hud.radio(ev.text, ev.source);
       audio.say(ev.text);
     }
+    if (ev.type === "street") {
+      renderer.knock(ev.hit.id, ev.hit.vx, ev.hit.vz, ev.hit.how);
+      if (ev.player) audio.crash(Math.max(5, Math.hypot(ev.hit.vx, ev.hit.vz) * 0.6));
+    }
     if (ev.type === "crash") {
       audio.crash(ev.speed);
       renderer.crash(ev.speed, game.player.pos);

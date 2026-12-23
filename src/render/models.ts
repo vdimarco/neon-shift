@@ -3,6 +3,8 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { City, District } from "../city/city";
 import { SHOP_NAMES, painter, signAtlas, storefronts, useArt } from "./texcache";
+import { blockFurniture } from "../city/furniture";
+import { registerPiece } from "./debris";
 import { WorldInfo, visualHeight, withCutaway } from "./world";
 
 /**
@@ -156,13 +158,15 @@ function load(file: string, windows?: { file: string; seed: number }): Promise<U
   return p;
 }
 
-function instanced(unit: Unit, mats: THREE.Matrix4[], group: THREE.Group) {
+function instanced(unit: Unit, mats: THREE.Matrix4[], group: THREE.Group, ids?: string[]) {
   if (!mats.length) return;
   for (const part of unit.parts) {
     const mesh = new THREE.InstancedMesh(part.geo, part.mat, mats.length);
     // The geometry and material are shared with other chunks: never dispose them with one.
     mesh.userData.shared = true;
     mats.forEach((m, i) => mesh.setMatrixAt(i, m));
+    // Street furniture a car can knock down: remember which instance is which piece.
+    ids?.forEach((id, i) => registerPiece(id, mesh, i));
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
     group.add(mesh);
@@ -259,57 +263,26 @@ export function loadCityModels(city: City, world: WorldInfo): void {
   void Promise.all(propKinds.map((k) => load(PROPS[k].file))).then((units) => {
     const group = new THREE.Group();
     const place = new Map<PropKind, THREE.Matrix4[]>();
+    const placeIds = new Map<PropKind, string[]>();
     const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    const put = (kind: PropKind, x: number, z: number, yaw: number) => {
-      const u = units[propKinds.indexOf(kind)];
-      if (!u) return;
-      const h = PROPS[kind].height;
-      const list = place.get(kind) ?? [];
-      list.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0.3, z), q.setFromAxisAngle(up, yaw), new THREE.Vector3(u.aspect.x * h, h, u.aspect.z * h)));
-      place.set(kind, list);
-    };
+    // The same list the simulation uses, so what you see is what you hit.
     for (const b of city.blocks) {
-      if (b.district === "ravine") continue;
-      const r = b.rect;
-      const e = 0.8; // from the curb
-      // Hydrants near two corners, newspaper boxes near another.
-      put("hydrant", r.minX + 4, r.minZ + e, 0);
-      put("hydrant", r.maxX - 4, r.maxZ - e, Math.PI);
-      if (b.district !== "port") put("news", r.maxX - 5, r.minZ + e, 0);
-      // A bus shelter on some blocks, along the south curb, facing the road.
-      if (b.district !== "port" && rnd() < 0.4) put("shelter", (r.minX + r.maxX) / 2 + (rnd() - 0.5) * 10, r.maxZ - 1.2, Math.PI);
-      // Corners: traffic lights where the city is busy, stop signs on the quiet streets.
-      const busy = b.district === "downtown" || (b.district === "residential" && (b.ix + b.iz) % 3 === 0);
-      if (busy) {
-        // The new models face +z; turn each one to face the crossing.
-        put("signal", r.minX + 0.7, r.minZ + 0.7, (Math.PI * 5) / 4);
-        put("signal", r.maxX - 0.7, r.maxZ - 0.7, Math.PI / 4);
-      } else if (b.district !== "port") {
-        put("stop", r.maxX - 0.7, r.minZ + 0.7, Math.PI);
-        put("stop", r.minX + 0.7, r.maxZ - 0.7, 0);
-      }
-      if (b.district !== "port") {
-        // A bench with a bin beside it on the north curb, facing the road.
-        if (rnd() < 0.55) {
-          const x = r.minX + 8 + rnd() * Math.max(1, r.maxX - r.minX - 16);
-          put("bench", x, r.minZ + 1.0, Math.PI);
-          put("bin", x + 2.2, r.minZ + 0.8, 0);
-        } else if (rnd() < 0.5) put("bin", r.minX + 10, r.minZ + 0.8, 0);
-        if (rnd() < 0.35) put("mailbox", r.minX + 0.9, r.minZ + 6 + rnd() * 4, -Math.PI / 2);
-        // Parking meters every few metres along the east curb where there are shops.
-        if (busy) for (let z = r.minZ + 6; z < r.maxZ - 6; z += 6.5) put("meter", r.maxX - 0.5, z, Math.PI / 2);
-        if (b.district === "downtown" && rnd() < 0.3) put("booth", r.minX + 0.9, r.maxZ - 7, -Math.PI / 2);
-      }
-      // Dumpsters and parked cars along the alley walls, clear of the driving line.
-      if (b.alley) {
-        const a = b.alley;
-        put("dumpster", a.minX + 1, a.minZ + 8 + rnd() * 6, Math.PI / 2);
-        const roll = rnd();
-        if (roll < 0.6) put(roll < 0.25 ? "pickup" : roll < 0.45 ? "wagon" : "van", a.maxX - 1.3, a.maxZ - 9 - rnd() * 8, Math.PI / 2);
+      for (const f of blockFurniture(city, b)) {
+        if (f.kind === "lamp") continue;
+        const kind = f.kind as PropKind;
+        const u = units[propKinds.indexOf(kind)];
+        if (!u) continue;
+        const h = PROPS[kind].height;
+        const list = place.get(kind) ?? [];
+        list.push(new THREE.Matrix4().compose(new THREE.Vector3(f.x, 0.3, f.z), q.setFromAxisAngle(up, f.yaw), new THREE.Vector3(u.aspect.x * h, h, u.aspect.z * h)));
+        place.set(kind, list);
+        const ids = placeIds.get(kind) ?? [];
+        ids.push(f.id);
+        placeIds.set(kind, ids);
       }
     }
-    for (const [kind, list] of place) instanced(units[propKinds.indexOf(kind)]!, list, group);
+    for (const [kind, list] of place) instanced(units[propKinds.indexOf(kind)]!, list, group, placeIds.get(kind));
     if (group.children.length) world.group.add(group);
   });
 }

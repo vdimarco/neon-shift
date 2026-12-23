@@ -24,6 +24,7 @@ import {
   tacticsForNight,
 } from "./dispatcher";
 import { Driver } from "./driver";
+import { Street, StreetHit, carImpulse } from "./street";
 import { Traffic, TrafficCar, TrafficKind } from "./traffic";
 
 export type Phase = "briefing" | "drive" | "robbing" | "escape" | "safe" | "busted" | "wrecked" | "campaignOver";
@@ -64,6 +65,7 @@ export type GameEvent =
   | { type: "message"; text: string }
   | { type: "heat"; level: number }
   | { type: "crash"; speed: number }
+  | { type: "street"; hit: StreetHit; player: boolean }
   | { type: "phase"; phase: Phase };
 
 export interface PlayerInput extends CarInput {
@@ -180,6 +182,7 @@ export class Game {
     const step = city.blockSize + city.roadWidth;
     const half = Math.floor(city.n / 2);
     moveWindow(city, Math.floor(city.spawn.x / step) - half, Math.floor(city.spawn.z / step) - half);
+    this.street = new Street(city);
     this.jobs = jobsForNight(city, campaign.night);
     this.player = newCar(city.spawn, Math.PI / 2);
     this.vehicle = this.player;
@@ -260,6 +263,7 @@ export class Game {
       new Set(this.roadblocks.map((r) => `${r.node.i},${r.node.j}`)),
     );
     this.carCollisions();
+    this.streetCollisions();
 
     if (this.player.damage >= 100 && !this.over) this.end("wrecked");
   }
@@ -660,6 +664,25 @@ export class Game {
     this.units = this.units.filter((u) => !(u.mode === "leave" && u.leaveTimer > 15));
   }
 
+  /** Lamps, signals, signs, hydrants, bins and benches: every moving car can hit them. */
+  readonly street: Street;
+
+  private streetCollisions() {
+    this.street.sync();
+    const spec = PLAYER_CAR;
+    const run = (car: CarState, player: boolean) => {
+      const before = this.street.hits.length;
+      const impact = this.street.collide(car, spec.radius, spec.half);
+      for (const hit of this.street.hits.splice(before)) this.events.push({ type: "street", hit, player });
+      if (impact > 8) car.damage = Math.min(100, car.damage + (impact - 8) * 1.6);
+      if (player && impact > 4) this.events.push({ type: "crash", speed: impact });
+    };
+    if (!this.onFoot) run(this.player, true);
+    for (const u of this.units) run(u.car, false);
+    for (const t of this.traffic.cars) run(t.car, false);
+    this.street.hits.length = 0;
+  }
+
   private carCollisions() {
     const car = PLAYER_CAR.radius;
     const half = PLAYER_CAR.half;
@@ -688,9 +711,9 @@ export class Game {
         const share = a === 0 && this.onFoot ? 1 : 0.5;
         A.pos = { x: A.pos.x - nx * (r - d) * share, z: A.pos.z - nz * (r - d) * share };
         B.pos = { x: B.pos.x + nx * (r - d) * (1 - share), z: B.pos.z + nz * (r - d) * (1 - share) };
-        const rel = (A.vel.x - B.vel.x) * nx + (A.vel.z - B.vel.z) * nz;
-        if (rel <= 0) continue;
         if (a === 0 && this.onFoot) {
+          const rel = (A.vel.x - B.vel.x) * nx + (A.vel.z - B.vel.z) * nz;
+          if (rel <= 0) continue;
           A.vel = { x: A.vel.x - nx * rel, z: A.vel.z - nz * rel };
           if (rel > 4) {
             A.damage = Math.min(100, A.damage + rel * 4);
@@ -699,11 +722,13 @@ export class Game {
           }
           continue;
         }
-        A.vel = { x: A.vel.x - nx * rel * 0.6, z: A.vel.z - nz * rel * 0.6 };
-        B.vel = { x: B.vel.x + nx * rel * 0.6, z: B.vel.z + nz * rel * 0.6 };
-        // A hit off the middle of a car spins it, so side swipes and T-bones read as hits.
-        A.heading += spin(A, pa, -nx, -nz, rel);
-        B.heading += spin(B, pb, nx, nz, rel);
+        // Two cars: a real impulse at the point where their bodies touch, so a hit
+        // off centre spins both, a T-bone shoves the struck car sideways, and a
+        // glancing hit scrapes along instead of stopping dead.
+        const cx = pa.x + nx * bodies[a].r;
+        const cz = pa.z + nz * bodies[a].r;
+        const rel = carImpulse(A, B, cx, cz, nx, nz);
+        if (rel <= 0) continue;
         if (rel > 5) {
           for (const body of [bodies[a], bodies[b]]) if (body.traffic) this.traffic.knock(body.traffic);
         }
@@ -870,13 +895,6 @@ function closestOnSegments(A: CarState, ha: number, B: CarState, hb: number): [V
     { x: p1.x + d1.x * s, z: p1.z + d1.z * s },
     { x: q1.x + d2.x * t, z: q1.z + d2.z * t },
   ];
-}
-
-/** How far a push at `at` (direction n, closing speed rel) turns a car about its centre. */
-function spin(car: CarState, at: Vec2, nx: number, nz: number, rel: number): number {
-  const ox = at.x - car.pos.x;
-  const oz = at.z - car.pos.z;
-  return clamp((ox * nz - oz * nx) * rel * 0.01, -0.25, 0.25);
 }
 
 /** Move the campaign to the next night after a run ends. */

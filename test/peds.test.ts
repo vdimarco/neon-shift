@@ -24,30 +24,37 @@ describe("people and cars", () => {
   const focus = new THREE.Vector3();
   const still = { x: 100, z: 100, speed: 0 };
 
-  it("throws a person a fast car hits, then lands them and lets them walk on", () => {
+  it("scoops a person onto the hood of a fast car, then drops them in the road", () => {
     const { life, w } = oneWalker();
-    // The walker stands at (10, 0). A car comes along +x at 15 m/s.
-    const car = { x: 9, z: 0, vx: 15, vz: 0, heading: 0, player: true };
-    const hits = life.update(1 / 60, 0, still, focus, [car]);
+    // The walker stands at (10, 0). A car comes along +x at 14 m/s.
+    const car = { x: 7.5, z: 0, vx: 14, vz: 0, heading: 0, player: true };
+    let hits = life.update(1 / 60, 0, still, focus, [car]);
+    for (let k = 0; k < 5 && !hits.length; k++) {
+      car.x += car.vx / 60;
+      hits = life.update(1 / 60, 0, still, focus, [car]);
+    }
     expect(hits).toHaveLength(1);
     expect(hits[0].player).toBe(true);
-    expect(w.fly).toBeDefined();
+    expect(w.rag).toBeDefined();
     let top = 0;
+    // The car brakes hard after the hit.
     for (let k = 0; k < 60 * 3; k++) {
-      life.update(1 / 60, k / 60, still, focus, []);
-      top = Math.max(top, w.fly?.y ?? 0);
+      car.vx = Math.max(0, car.vx - 9 / 60);
+      car.x += car.vx / 60;
+      life.update(1 / 60, k / 60, still, focus, [car]);
+      top = Math.max(top, w.rag ? w.rag.p[2 * 3 + 1] : 0);
     }
-    expect(top).toBeGreaterThan(1);
-    expect(w.x).toBeGreaterThan(15);
-    expect(w.fly?.y).toBe(0);
-    for (let k = 0; k < 60 * 4; k++) life.update(1 / 60, k / 60, still, focus, []);
-    expect(w.fly).toBeUndefined();
+    // The hips rode up onto the hood, and the body ended up ahead in the road.
+    expect(top).toBeGreaterThan(0.9);
+    expect(w.x).toBeGreaterThan(14);
+    for (let k = 0; k < 60 * 16; k++) life.update(1 / 60, k / 60, still, focus, [car]);
+    expect(w.rag).toBeUndefined();
   });
 
   it("leaves a person standing when a car only creeps past", () => {
     const { life, w } = oneWalker();
     const hits = life.update(1 / 60, 0, still, focus, [{ x: 9.5, z: 0, vx: 1, vz: 0, heading: 0 }]);
     expect(hits).toHaveLength(0);
-    expect(w.fly).toBeUndefined();
+    expect(w.rag).toBeUndefined();
   });
 });

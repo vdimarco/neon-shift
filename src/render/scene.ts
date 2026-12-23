@@ -595,7 +595,7 @@ export class Renderer {
     for (const ch of this.chunks.values()) {
       ch.life.hidden.clear();
       ch.life.walkers.forEach((w, i) => {
-        if (w.fly) return;
+        if (w.rag) return;
         const d = (w.x - f.x) ** 2 + (w.z - f.z) ** 2;
         if (d < 45 * 45) near.push({ life: ch.life, i, w, d });
       });

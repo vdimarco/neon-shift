@@ -1,5 +1,7 @@
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import * as THREE from "three";
+import { Outfit, bagGeometry, cutGeometry, headGeometry, pickOutfit, scarfGeometry, umbrellaGeometry, withRim } from "./outfits";
+import { L_FOOT, L_HAND, L_HIP, L_SH, NECK, PELVIS, R_FOOT, R_HAND, R_HIP, R_SH, Ragdoll } from "./ragdoll";
 import { Rect } from "../core/math";
 import { painter, puff } from "./textures";
 import { WorldInfo } from "./world";
@@ -135,23 +137,6 @@ class Snow {
 
 // ---- People on the sidewalks.
 
-/** A person thrown by a car: where they are in the air, how they tumble, and how long they stay down. */
-export interface Fly {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  /** Tumble angle and rate, about an axis across the line of flight. */
-  roll: number;
-  spin: number;
-  axis: number;
-  bounces: number;
-  /** Seconds left lying in the road once they land. */
-  down: number;
-}
-
 /** A car near the sidewalks, for people to dodge or be hit by. */
 export interface Mover {
   x: number;
@@ -171,7 +156,6 @@ export interface PedHit {
   player: boolean;
 }
 
-const GRAVITY = 14;
 /** A car must be going this fast (m/s) to throw someone; slower cars just push past. */
 const THROW_SPEED = 3;
 /** Above this speed (m/s) people do not see the car in time to step aside. */
@@ -191,8 +175,8 @@ export interface Walker {
   stride: number;
   /** True while walking this frame. */
   moving?: boolean;
-  /** Set while a car has knocked this person flying, then while they lie in the road. */
-  fly?: Fly;
+  /** Set while a car has knocked this person down: their body as a ragdoll. */
+  rag?: Ragdoll;
   /** World position and heading this frame. */
   x: number;
   z: number;
@@ -214,16 +198,23 @@ function perimeterPoint(r: Rect, s: number): { x: number; z: number; tx: number;
 }
 
 // Winter clothes in the muted colours people wear in a northern city at night.
-const COATS = [0x2b2d33, 0x1f2a3a, 0x3b3430, 0x4a3b2c, 0x2e3a33, 0x5a2a2a, 0x6b5a43, 0x3a3f4a, 0x23262b, 0x704a2a, 0x274a55, 0x5d5f63];
 const TROUSERS = [0x1c1e24, 0x262b36, 0x2f2a26, 0x1a1a1a, 0x34383f, 0x2b3550];
 const SKIN = [0xe8bfa0, 0xd2a079, 0xb07a52, 0x7c4e30, 0x5a3622, 0xe3b691];
-const HAIR = [0x1a1410, 0x2e2118, 0x4a3524, 0x6b5640, 0x8a8a8a, 0x101010];
-const TOQUES = [0x8c2f2f, 0x2c3e50, 0x7f6a3a, 0x3d5c4a, 0xb8b2a8, 0x4a3a5c, 0x1e1e22];
 
 /** Joints of a person, in metres above their feet. Model space faces +z. */
 const HIP_Y = 0.92;
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const SHOULDER_Y = 1.42;
 const SHOULDER_X = 0.2;
+
+/** Shade a geometry's vertices by height (1 keeps the instance colour as it is). */
+function shadeBy(g: THREE.BufferGeometry, fn: (y: number) => number) {
+  const pos = g.getAttribute("position") as THREE.BufferAttribute;
+  const c = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) c[i * 3] = c[i * 3 + 1] = c[i * 3 + 2] = fn(pos.getY(i));
+  g.setAttribute("color", new THREE.BufferAttribute(c, 3));
+  return g;
+}
 
 /** Body parts, each built round its own joint so a limb can swing about it. */
 function personParts() {
@@ -252,14 +243,22 @@ function personParts() {
     new THREE.CylinderGeometry(0.108, 0.108, 0.04, 12).translate(0, 1.695, 0),
   ])!;
   // A leg hangs from the hip: thigh and shin taper, a boot at the bottom.
-  const leg = mergeGeometries([
-    new THREE.CylinderGeometry(0.078, 0.058, HIP_Y - 0.08, 8).translate(0, -(HIP_Y - 0.08) / 2, 0),
-    new THREE.BoxGeometry(0.11, 0.1, 0.25).translate(0, -HIP_Y + 0.05, 0.05),
-  ])!;
-  const arm = mergeGeometries([
-    new THREE.CylinderGeometry(0.06, 0.05, 0.6, 7).translate(0, -0.3, 0),
-    new THREE.SphereGeometry(0.048, 6, 5).scale(1, 1.2, 0.8).translate(0, -0.63, 0),
-  ])!;
+  const leg = shadeBy(
+    mergeGeometries([
+      new THREE.CylinderGeometry(0.078, 0.058, HIP_Y - 0.08, 8).translate(0, -(HIP_Y - 0.08) / 2, 0),
+      new THREE.BoxGeometry(0.11, 0.12, 0.26).translate(0, -HIP_Y + 0.06, 0.05),
+    ])!,
+    // Dark winter boots under the trousers.
+    (y) => (y < -HIP_Y + 0.13 ? 0.28 : 1),
+  );
+  const arm = shadeBy(
+    mergeGeometries([
+      new THREE.CylinderGeometry(0.06, 0.05, 0.6, 7).translate(0, -0.3, 0),
+      new THREE.SphereGeometry(0.048, 6, 5).scale(1, 1.2, 0.8).translate(0, -0.63, 0),
+    ])!,
+    // Gloves, and a darker cuff.
+    (y) => (y < -0.59 ? 0.3 : y < -0.55 ? 0.75 : 1),
+  );
   return { torso, head, toque, leg, arm };
 }
 
@@ -349,10 +348,11 @@ export class Life {
   readonly walkers: Walker[] = [];
   /** Walkers drawn by an AI-made person instead; the built body is hidden. */
   readonly hidden = new Set<number>();
-  private torsos: THREE.InstancedMesh;
+  /** Everything that moves with the body: coat, head, hat, scarf, bag and umbrella. */
+  private body: Array<{ im: THREE.InstancedMesh; of: Int32Array; umbrella: boolean }> = [];
   private heads: THREE.InstancedMesh;
-  private hats: THREE.InstancedMesh;
   private legs: THREE.InstancedMesh;
+  private outfits: Outfit[] = [];
   private arms: THREE.InstancedMesh;
   private steam: Plumes;
   private smoke: Plumes;
@@ -364,6 +364,14 @@ export class Life {
   private one = new THREE.Vector3(1, 1, 1);
   private up = new THREE.Vector3(0, 1, 0);
   private e = new THREE.Euler();
+  private t1 = new THREE.Vector3();
+  private t2 = new THREE.Vector3();
+  private b1 = new THREE.Vector3();
+  private b2 = new THREE.Vector3();
+  private b3 = new THREE.Vector3();
+  private b4 = new THREE.Vector3();
+  private b5 = new THREE.Vector3();
+  private b6 = new THREE.Vector3();
 
   /** `withSnow`: the falling snow follows the camera, so only one Life in the scene carries it. */
   constructor(world: Pick<WorldInfo, "walks" | "vents" | "chimneys">, seed: number, density = 1, withSnow = true) {
@@ -391,32 +399,54 @@ export class Life {
     }
     const n = this.walkers.length;
     const P = parts();
-    const mk = (g: THREE.BufferGeometry, count: number, rough: number) => {
-      const im = new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ roughness: rough }), count);
+    const mk = (g: THREE.BufferGeometry, count: number, rough: number, vertexColors = true) => {
+      const im = new THREE.InstancedMesh(g, withRim(new THREE.MeshStandardMaterial({ roughness: rough, vertexColors })), Math.max(1, count));
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       im.frustumCulled = false;
+      im.count = count;
       this.group.add(im);
       return im;
     };
-    this.torsos = mk(P.torso, n, 0.88);
-    this.heads = mk(P.head, n, 0.6);
-    this.hats = mk(P.toque, n, 0.95);
-    this.legs = mk(P.leg, n * 2, 0.85);
-    this.arms = mk(P.arm, n * 2, 0.88);
     const c = new THREE.Color();
     const pick = (a: number[]) => a[Math.floor(r() * a.length)];
+    const outfits = this.walkers.map(() => pickOutfit(r));
+    // One instanced mesh per variant that anyone wears, holding only its wearers.
+    const variant = (key: (o: Outfit) => string | null, geo: (k: string) => THREE.BufferGeometry, color: (o: Outfit) => number, rough: number, umbrella = false) => {
+      const groups = new Map<string, number[]>();
+      outfits.forEach((o, i) => {
+        const k = key(o);
+        if (k === null) return;
+        const list = groups.get(k) ?? [];
+        list.push(i);
+        groups.set(k, list);
+      });
+      for (const [k, who] of groups) {
+        const im = mk(geo(k), who.length, rough);
+        const of = new Int32Array(n).fill(-1);
+        who.forEach((i, slot) => {
+          of[i] = slot;
+          im.setColorAt(slot, c.setHex(color(outfits[i])));
+        });
+        this.body.push({ im, of, umbrella });
+      }
+    };
+    variant((o) => o.cut, (k) => cutGeometry(k as Outfit["cut"]), (o) => o.coat, 0.86);
+    variant((o) => o.head, (k) => headGeometry(k as Outfit["head"]), (o) => o.headColor, 0.92);
+    variant((o) => (o.scarf ? "scarf" : null), () => scarfGeometry(), (o) => o.scarf, 0.95);
+    variant((o) => (o.bag === "none" ? null : o.bag), (k) => bagGeometry(k as Outfit["bag"]), (o) => o.bagColor, 0.6);
+    variant((o) => (o.umbrella ? "umbrella" : null), () => umbrellaGeometry(), (o) => o.umbrella, 0.5, true);
+    this.heads = mk(P.head, n, 0.6, false);
+    this.legs = mk(P.leg, n * 2, 0.85);
+    this.arms = mk(P.arm, n * 2, 0.88);
     for (let i = 0; i < n; i++) {
-      const coat = pick(COATS);
-      const trousers = pick(TROUSERS);
-      this.torsos.setColorAt(i, c.setHex(coat));
+      const o = outfits[i];
       this.heads.setColorAt(i, c.setHex(pick(SKIN)));
-      // About half wear a toque; the rest show their hair.
-      this.hats.setColorAt(i, c.setHex(r() < 0.55 ? pick(TOQUES) : pick(HAIR)));
       for (const k of [0, 1]) {
-        this.legs.setColorAt(i * 2 + k, c.setHex(trousers));
-        this.arms.setColorAt(i * 2 + k, c.setHex(coat));
+        this.legs.setColorAt(i * 2 + k, c.setHex(o.trousers));
+        this.arms.setColorAt(i * 2 + k, c.setHex(o.coat));
       }
     }
+    this.outfits = outfits;
 
     this.steam = new Plumes(world.vents, 0x6f7682, 1.4, 2.2, 3.5, 6);
     this.smoke = new Plumes(world.chimneys, 0x6f7682, 1.3, 3, 6, 5);
@@ -447,34 +477,23 @@ export class Life {
     const hits: PedHit[] = [];
     for (let i = 0; i < this.walkers.length; i++) {
       const w = this.walkers[i];
-      if (w.fly) {
-        this.tumble(i, w, dt, time);
+      if (w.rag) {
+        this.ragdoll(i, w, dt, cars);
         continue;
       }
       const here = perimeterPoint(w.rect, w.s);
-      // Hit by a car? People are thrown in the line the car was going.
+      // Hit by a car? The body goes limp and the car's own shape does the rest.
       const hit = hitBy(cars, here.x + here.nx * w.dodge, here.z + here.nz * w.dodge);
       if (hit) {
         const sp = Math.hypot(hit.vx, hit.vz);
-        const lift = 3.5 + sp * 0.28;
         const fx = here.x + here.nx * w.dodge;
         const fz = here.z + here.nz * w.dodge;
-        w.fly = {
-          x: fx,
-          y: 0,
-          z: fz,
-          vx: hit.vx * 0.85 + (fx - hit.x) * 1.5,
-          vz: hit.vz * 0.85 + (fz - hit.z) * 1.5,
-          vy: Math.min(11, lift),
-          roll: 0,
-          spin: (6 + sp * 0.5) * (w.phase % 2 < 1 ? 1 : -1),
-          axis: Math.atan2(hit.vx, hit.vz),
-          bounces: 0,
-          down: 5,
-        };
+        w.rag = new Ragdoll(fx, fz, w.yaw, w.height);
+        // Struck below the hips: the legs go out with the bumper's speed, a little up.
+        w.rag.push(hit.vx * 0.25, 0.4 + sp * 0.06, hit.vz * 0.25, 1 / 60);
         w.moving = false;
         hits.push({ x: fx, z: fz, speed: sp, player: !!hit.player });
-        this.tumble(i, w, dt, time);
+        this.ragdoll(i, w, dt, cars);
         continue;
       }
       // Step back from a car that is coming, if it is slow enough to see in time.
@@ -504,81 +523,73 @@ export class Life {
       this.q.setFromAxisAngle(this.up, yaw);
       this.one.setScalar(this.hidden.has(i) ? 0 : w.height);
       this.m.compose(this.v.set(w.x, 0.3 + sw.bob + breathe, w.z), this.q, this.one);
-      this.torsos.setMatrixAt(i, this.m);
-      this.heads.setMatrixAt(i, this.m);
-      this.hats.setMatrixAt(i, this.m);
+      this.setBody(i, this.m, true);
       this.limb(this.legs, i * 2, -0.095, HIP_Y, sw.leg, 0);
       this.limb(this.legs, i * 2 + 1, 0.095, HIP_Y, -sw.leg, 0);
       this.limb(this.arms, i * 2, -SHOULDER_X, SHOULDER_Y, sw.arm, -0.12);
-      this.limb(this.arms, i * 2 + 1, SHOULDER_X, SHOULDER_Y, -sw.arm, 0.12);
+      // Holding an umbrella up: the right arm stays raised, the left swings.
+      if (this.outfits[i]?.umbrella) this.limb(this.arms, i * 2 + 1, SHOULDER_X, SHOULDER_Y, -1.05, 0.25);
+      else this.limb(this.arms, i * 2 + 1, SHOULDER_X, SHOULDER_Y, -sw.arm, 0.12);
     }
-    for (const im of [this.torsos, this.heads, this.hats, this.legs, this.arms]) im.instanceMatrix.needsUpdate = true;
+    for (const im of [this.heads, this.legs, this.arms]) im.instanceMatrix.needsUpdate = true;
+    for (const b of this.body) b.im.instanceMatrix.needsUpdate = true;
     return hits;
   }
 
-  /** Move a thrown person: up, over, down, a bounce and a slide, then a rest in the road and back to the sidewalk. */
-  private tumble(i: number, w: Walker, dt: number, time: number) {
-    const f = w.fly!;
-    const air = f.y > 0 || f.vy > 0;
-    if (air) {
-      f.vy -= GRAVITY * dt;
-      f.x += f.vx * dt;
-      f.z += f.vz * dt;
-      f.y += f.vy * dt;
-      f.roll += f.spin * dt;
-      if (f.y <= 0) {
-        f.y = 0;
-        if (f.bounces < 1 && f.vy < -3) {
-          // One bounce off the road, then they slide.
-          f.vy = -f.vy * 0.3;
-          f.vx *= 0.55;
-          f.vz *= 0.55;
-          f.spin *= 0.5;
-          f.bounces += 1;
-        } else {
-          f.vy = 0;
-        }
-      }
-    } else {
-      // Slide to a stop and lie flat.
-      const k = Math.max(0, 1 - dt * 4);
-      f.vx *= k;
-      f.vz *= k;
-      f.x += f.vx * dt;
-      f.z += f.vz * dt;
-      const flat = Math.PI / 2;
-      const target = Math.round((f.roll - flat) / Math.PI) * Math.PI + flat;
-      f.roll += (target - f.roll) * Math.min(1, dt * 8);
-      f.down -= dt;
-      if (f.down <= 0) {
-        // They limp off; someone new walks in on the far side of the block.
-        w.fly = undefined;
-        w.s += perimeterLength(w.rect) / 2;
-        w.dodge = 0;
-        w.pause = 1;
-      }
-    }
-    w.x = f.x;
-    w.z = f.z;
+  /** Step a knocked-down body and draw its parts where its joints are. */
+  private ragdoll(i: number, w: Walker, dt: number, cars: readonly Mover[]) {
+    const rag = w.rag!;
+    // Small steps keep a fast car from passing through the body.
+    const n = Math.max(1, Math.ceil(dt / (1 / 120)));
+    for (let k = 0; k < n; k++) rag.step(dt / n, cars);
+    w.x = rag.x;
+    w.z = rag.z;
     w.moving = false;
-    // Body: face along the axis, tumble about a line across it.
-    this.q.setFromAxisAngle(this.up, f.axis);
-    const tq = new THREE.Quaternion().setFromAxisAngle(this.v.set(1, 0, 0), f.roll);
-    this.q.multiply(tq);
-    w.yaw = f.axis;
-    this.one.setScalar(this.hidden.has(i) ? 0 : w.height);
-    // Lift the hips so a body lying flat rests on the road, not under it.
-    const lying = Math.abs(Math.sin(f.roll));
-    this.m.compose(this.v.set(f.x, 0.3 + f.y + lying * 0.12 - lying * 0.25, f.z), this.q, this.one);
-    this.torsos.setMatrixAt(i, this.m);
-    this.heads.setMatrixAt(i, this.m);
-    this.hats.setMatrixAt(i, this.m);
-    // Arms and legs flail in the air and go loose on the ground.
-    const flail = air ? Math.sin(time * 17 + w.phase * 5) * 0.9 : 0.15;
-    this.limb(this.legs, i * 2, -0.095, HIP_Y, flail * 0.6, -0.2);
-    this.limb(this.legs, i * 2 + 1, 0.095, HIP_Y, -flail * 0.6, 0.2);
-    this.limb(this.arms, i * 2, -SHOULDER_X, SHOULDER_Y, -1.2 + flail, -0.9);
-    this.limb(this.arms, i * 2 + 1, SHOULDER_X, SHOULDER_Y, -1.2 - flail, 0.9);
+    // Lie still a few seconds, then get up and walk on from the far side of the block.
+    if (rag.still > 4 || rag.age > 14) {
+      w.rag = undefined;
+      w.s += perimeterLength(w.rect) / 2;
+      w.dodge = 0;
+      w.pause = 1;
+      return;
+    }
+    const p = rag.p;
+    const at = (j: number, v = this.t1) => v.set(p[j * 3], p[j * 3 + 1], p[j * 3 + 2]);
+    const h = this.hidden.has(i) ? 0 : w.height;
+    // Body frame: up from pelvis to neck, right from left shoulder to right.
+    const up = this.b1.subVectors(at(NECK, this.t1), at(PELVIS, this.t2)).normalize();
+    const right = this.b2.subVectors(at(R_SH, this.t1), at(L_SH, this.t2));
+    right.addScaledVector(up, -right.dot(up)).normalize();
+    const fwd = this.b3.crossVectors(right, up);
+    this.m.makeBasis(right, up, fwd).scale(this.one.setScalar(h));
+    const origin = this.t2.copy(at(PELVIS)).addScaledVector(up, -HIP_Y * h);
+    this.m.setPosition(origin);
+    w.yaw = Math.atan2(fwd.x, fwd.z);
+    // The umbrella goes flying out of the picture: it is dropped.
+    this.setBody(i, this.m, false);
+    const limb = (im: THREE.InstancedMesh, k: number, a: number, b: number) => {
+      const down = this.b4.subVectors(at(b, this.t1), at(a, this.t2)).normalize();
+      const lup = down.negate();
+      const lr = this.b5.copy(right).addScaledVector(lup, -right.dot(lup)).normalize();
+      const lf = this.b6.crossVectors(lr, lup);
+      this.j.makeBasis(lr, lup, lf).scale(this.one.setScalar(h));
+      this.j.setPosition(at(a, this.t2));
+      im.setMatrixAt(k, this.j);
+    };
+    limb(this.legs, i * 2, L_HIP, L_FOOT);
+    limb(this.legs, i * 2 + 1, R_HIP, R_FOOT);
+    limb(this.arms, i * 2, L_SH, L_HAND);
+    limb(this.arms, i * 2 + 1, R_SH, R_HAND);
+  }
+
+  /** Put the parts that move with the body at matrix m. */
+  private setBody(i: number, m: THREE.Matrix4, umbrella: boolean) {
+    this.heads.setMatrixAt(i, m);
+    for (const b of this.body) {
+      const k = b.of[i];
+      if (k < 0) continue;
+      b.im.setMatrixAt(k, b.umbrella && !umbrella ? ZERO : m);
+    }
   }
 
   /** Place one limb: the body matrix, then the joint, then the swing about the joint. */

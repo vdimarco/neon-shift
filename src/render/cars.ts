@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { pbrify } from "./pbr";
 import { loadGltf } from "./models";
 import { beamTexture, radial } from "./textures";
 
@@ -79,7 +80,9 @@ export function applyModel(c: CarMesh): void {
   c.group.traverse((o) => {
     if (o.userData.body) o.visible = false;
   });
-  c.group.add(model.clone());
+  const m = model.clone();
+  pbrify(m, { receive: false });
+  c.group.add(m);
   c.modelled = true;
 }
 
@@ -232,6 +235,7 @@ export function makeCar(look: CarLook, color?: number): CarMesh {
     mesh.poolA = decal(shared.amber, 16, 16, 0);
     g.add(mesh.poolA);
   }
+  pbrify(g, { receive: false });
   return mesh;
 }
 

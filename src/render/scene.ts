@@ -2,7 +2,6 @@ import * as THREE from "three";
 import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
@@ -11,6 +10,8 @@ import { Game } from "../sim/game";
 import { CarLook, CarMesh, applyModel, flashCar, loadCarModels, makeCar } from "./cars";
 import { loadCityModels } from "./models";
 import { Debris, isDown } from "./debris";
+import { CAR_LAYER, Frame, MotionBlurPass, ScenePass, TAAPass, endFrame } from "./post";
+import { installHeightFog, pbrify, setDetail } from "./pbr";
 import { Life, Mover, Particles, PedHit, PersonMesh, Walker, makePerson, posePerson } from "./life";
 import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
 import { radial } from "./textures";
@@ -175,6 +176,7 @@ export class Renderer {
       life.setScale(this.pointScale);
       const group = new THREE.Group();
       group.add(world.group, life.group);
+      pbrify(group);
       this.scene.add(group);
       this.chunks.set(`${w.i},${w.j}`, { group, world, life });
     }
@@ -286,8 +288,15 @@ export class Renderer {
     this.mobile = mobile;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !mobile, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? 1.5 : 1.75));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.25;
+    // AgX: a film-like curve that keeps colour in bright lights instead of
+    // clipping them to white, and rolls off highlights softly.
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.4;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Drawn once a frame, not again for the road mirror.
+    this.renderer.shadowMap.autoUpdate = false;
+    installHeightFog();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     // The chase camera sees down the street to the horizon: fade the far city into a
@@ -300,9 +309,23 @@ export class Renderer {
 
     // Cold moonlight from above, a warm bounce from the street lights below.
     this.scene.add(new THREE.HemisphereLight(0x6c7a96, 0x3a2a1c, 0.8));
-    const moon = new THREE.DirectionalLight(0xbfd0ff, 0.8);
+    // The moon casts the shadows: a box of shadow map that follows the car.
+    const moon = new THREE.DirectionalLight(0xbfd0ff, 0.9);
     moon.position.set(-200, 400, -150);
-    this.scene.add(moon);
+    moon.castShadow = true;
+    moon.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
+    const sc = moon.shadow.camera;
+    sc.left = -70;
+    sc.right = 70;
+    sc.top = 70;
+    sc.bottom = -70;
+    sc.near = 10;
+    sc.far = 900;
+    moon.shadow.bias = -0.0006;
+    moon.shadow.normalBias = 0.04;
+    moon.shadow.radius = 2.5;
+    this.scene.add(moon, moon.target);
+    this.moon = moon;
     // A soft fill from the camera's side so the walls that face the player are not black.
     const fill = new THREE.DirectionalLight(0x9aa6c0, 0.4);
     fill.position.set(60, 120, 400);
@@ -313,6 +336,7 @@ export class Renderer {
 
     this.simCity = city;
     this.road = makeRoad(city.seed);
+    pbrify(this.road, { cast: false });
     this.scene.add(this.road);
     this.reflector = this.wetRoad(mobile);
     // Real sodium lights at the lamps nearest the car, so the wet road shows their shine.
@@ -372,17 +396,26 @@ export class Renderer {
     this.heliCone.visible = false;
     this.scene.add(this.heliBody, this.heliCone);
 
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.25, 0.15, 1.05);
+    // The film pipeline: the scene in high range with its depth, then ambient
+    // occlusion and temporal anti-aliasing, motion blur, bloom on the bright
+    // parts only, filmic tone mapping, the colour grade and, at the lowest
+    // quality, a cheap edge smoother instead of TAA.
+    this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+    this.scenePass = new ScenePass(this.scene, this.camera, this.frame);
+    this.taa = new TAAPass(this.frame);
+    this.blur = new MotionBlurPass(this.frame);
+    this.composer.addPass(this.scenePass);
+    this.composer.addPass(this.taa);
+    this.composer.addPass(this.blur);
+    // Bloom reads the high-range picture, so only what is brighter than white glows.
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.3, 0.55, 1.15);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(GradeShader);
     this.composer.addPass(this.grade);
-    // Phones draw without hardware antialiasing to save time; a cheap screen pass
-    // smooths the jagged edges that made the city look like a toy.
+    // TAA smooths edges at the higher levels; at the lowest, a cheap screen pass does.
     this.fxaa = new ShaderPass(FXAAShader);
-    this.fxaa.enabled = mobile;
+    this.fxaa.enabled = false;
     this.composer.addPass(this.fxaa);
 
     // Tyre marks, snow spray and crash sparks.
@@ -400,6 +433,13 @@ export class Renderer {
   }
 
   private mobile: boolean;
+  private frame = new Frame();
+  private scenePass: ScenePass;
+  private taa: TAAPass;
+  private blur: MotionBlurPass;
+  private lastCam = new THREE.Vector3();
+  private lastCar: THREE.Vector3 | null = null;
+  private moon!: THREE.DirectionalLight;
   private grade: ShaderPass;
   private fxaa: ShaderPass;
   private level = 2;
@@ -438,8 +478,26 @@ export class Renderer {
     // The colour grade is one cheap pass and carries most of the gritty, filmic look, so it stays on at every level.
     this.grade.enabled = true;
     this.bloom.enabled = this.level >= 1;
-    // Kept small: from behind the car a strong glow turned the headlights into one white blob.
-    this.bloom.strength = this.level >= 2 ? 0.28 : 0.22;
+    // Subtle: only real light sources glow, and from behind the car a strong
+    // glow turned the headlights into one white blob.
+    this.bloom.strength = this.level >= 2 ? 0.3 : 0.24;
+    // Film pipeline by level. 2: everything. 1: no ambient occlusion, smaller
+    // shadows. 0: no shadows, no TAA (a cheap edge pass instead), no blur.
+    this.scenePass.taa = this.level >= 1;
+    this.taa.enabledTAA = this.level >= 1;
+    this.taa.ao = this.level >= 2 ? 0.55 : 0;
+    this.fxaa.enabled = this.level === 0;
+    this.blur.enabled = this.level >= 1;
+    this.moon.castShadow = this.level >= 1;
+    this.renderer.shadowMap.enabled = this.level >= 1;
+    const sm = this.level >= 2 && !this.mobile ? 2048 : 1024;
+    if (this.moon.shadow.mapSize.x !== sm) {
+      this.moon.shadow.mapSize.set(sm, sm);
+      this.moon.shadow.map?.dispose();
+      this.moon.shadow.map = null;
+    }
+    setDetail(this.level >= 1);
+    this.frame.reset = true;
     // The road mirror renders the city a second time, so it goes first when frames run slow.
     this.reflectOn = this.level >= 1;
     this.reflectUniform.value = this.reflectOn ? 1 : 0;
@@ -692,6 +750,22 @@ export class Renderer {
       }
     }
     for (const m of [this.player, this.playerAlt, this.stolen]) if (m) m.group.visible = m === active;
+    // The car under the camera goes in the TAA and blur mask; models load late, so tag every frame.
+    if (active) active.group.traverse((o) => o.layers.enable(CAR_LAYER));
+    if (active && this.lastCar) this.frame.carDelta.set(p.pos.x - this.lastCar.x, 0, p.pos.z - this.lastCar.z);
+    else this.frame.carDelta.set(0, 0, 0);
+    if (active) (this.lastCar ??= new THREE.Vector3()).set(p.pos.x, 0, p.pos.z);
+    else this.lastCar = null;
+    // The moon's shadow box follows the car, moved in whole shadow-map texels so its edges do not crawl.
+    {
+      const texel = 140 / this.moon.shadow.mapSize.x;
+      const cx = Math.round(p.pos.x / texel) * texel;
+      const cz = Math.round(p.pos.z / texel) * texel;
+      this.moon.target.position.set(cx, 0, cz);
+      this.moon.position.set(cx - 200, 400, cz - 150);
+      this.moon.target.updateMatrixWorld();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     const v = game.vehicle;
     const fx = Math.cos(v.heading);
     const fz = Math.sin(v.heading);
@@ -865,6 +939,10 @@ export class Renderer {
 
     this.effects(game, dt);
     this.grade.uniforms.uTime.value = this.time % 10;
+    // A jump of the camera (a new night, a respawn) leaves no useful history.
+    if (this.camPos.distanceToSquared(this.lastCam) > 30 * 30) this.frame.reset = true;
+    this.lastCam.copy(this.camPos);
     this.composer.render(dt);
+    endFrame(this.frame);
   }
 }

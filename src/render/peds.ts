@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { pbrify } from "./pbr";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import { umbrellaGeometry, withRim } from "./outfits";
@@ -113,6 +114,7 @@ export function makePed(kind: number): Ped | null {
     umbrella.castShadow = true;
     group.add(umbrella);
   }
+  pbrify(group, { receive: false });
   return { group, mixer, action, kind, umbrella, hand };
 }
 

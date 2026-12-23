@@ -257,7 +257,7 @@ export class Renderer {
     }
     want.sort((a, b) => a.d - b.d);
     for (const w of want.slice(0, budget)) {
-      const piece = generateCity(c.seed, { n: CHUNK, i0: w.i * CHUNK, j0: w.j * CHUNK, blockSize: c.blockSize, roadWidth: c.roadWidth });
+      const piece = generateCity(c.seed, { n: CHUNK, i0: w.i * CHUNK, j0: w.j * CHUNK, blockSize: c.blockSize, roadWidth: c.roadWidth, style: c.style });
       const world = buildWorld(piece);
       loadCityModels(piece, world);
       const life = new Life(world, (c.seed * 13 + w.i * 7919 + w.j * 104729) >>> 0, this.mobile ? 0.6 : 1, false);
@@ -274,17 +274,32 @@ export class Renderer {
     for (const [key, ch] of this.chunks) {
       const [i, j] = key.split(",").map(Number);
       if (Math.abs(i - ci) <= CHUNK_RADIUS + 1 && Math.abs(j - cj) <= CHUNK_RADIUS + 1) continue;
-      this.scene.remove(ch.group);
-      ch.group.traverse((o) => {
-        const mesh = o as THREE.Mesh;
-        if (!mesh.isMesh && !(o as THREE.Points).isPoints) return;
-        if (o.userData.shared) return;
-        mesh.geometry?.dispose();
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const mt of mats) mt?.dispose();
-      });
-      this.chunks.delete(key);
+      this.dropChunk(key, ch.group);
     }
+  }
+
+  private dropChunk(key: string, group: THREE.Group) {
+    this.scene.remove(group);
+    group.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh && !(o as THREE.Points).isPoints) return;
+      if (o.userData.shared) return;
+      mesh.geometry?.dispose();
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mt of mats) mt?.dispose();
+    });
+    this.chunks.delete(key);
+  }
+
+  /** A new stage: a different part of town, so draw the city again from its start. */
+  setCity(city: City) {
+    for (const [key, ch] of [...this.chunks]) this.dropChunk(key, ch.group);
+    this.warpQueue.length = 0;
+    for (const g of this.roadblocks.values()) this.scene.remove(g);
+    this.roadblocks.clear();
+    this.simCity = city;
+    this.streamChunks(city.spawn.x, city.spawn.z, Infinity);
+    this.snapCam = true;
   }
   private reflector: Reflector;
   private lampLights: THREE.PointLight[] = [];

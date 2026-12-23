@@ -109,6 +109,7 @@ export interface City {
   /** Black ice: patches of road with almost no grip. */
   ice: Rect[];
   ramps: Ramp[];
+  style: CityStyle;
   /** Raised roads, and the pillars that hold up their decks. */
   skyways: Skyway[];
   pillars: Rect[];
@@ -129,7 +130,26 @@ const JOB_NAMES = [
   "Bike shop till", "Coin dealer",
 ];
 
+/**
+ * How a part of town is laid out: how often each street hazard turns up, and
+ * how far the district mix leans to towers, docks or parks. Each stage of the
+ * campaign has its own.
+ */
+export interface CityStyle {
+  works: number;
+  ice: number;
+  ramps: number;
+  /** Chance that a six-block stretch of street gets a raised road. */
+  sky: number;
+  towers: number;
+  port: number;
+  parks: number;
+}
+
+export const DEFAULT_STYLE: CityStyle = { works: 0.07, ice: 0.1, ramps: 0.03, sky: 0.2, towers: 0, port: 0, parks: 0 };
+
 export interface CityOptions {
+  style?: CityStyle;
   n?: number;
   /** First block of the window along x and z. */
   i0?: number;
@@ -175,14 +195,14 @@ function gridNoise(seed: number, x: number, z: number): number {
  * start), the port's warehouses gather in their own patches, and a few blocks
  * are snowy parks.
  */
-export function districtAt(seed: number, ix: number, iz: number): District {
+export function districtAt(seed: number, ix: number, iz: number, style: CityStyle = DEFAULT_STYLE): District {
   const d2 = (ix - 4) ** 2 + (iz - 4) ** 2;
   const core = 0.45 * Math.exp(-d2 / 6);
   const towers = gridNoise(seed + 11, ix / 5, iz / 5) * 0.8 + gridNoise(seed + 12, ix / 2.2, iz / 2.2) * 0.2 + core;
-  if (towers > 0.74) return "downtown";
-  if (gridNoise(seed + 21, ix / 6, iz / 6) > 0.74) return "port";
+  if (towers > 0.74 - style.towers) return "downtown";
+  if (gridNoise(seed + 21, ix / 6, iz / 6) > 0.74 - style.port) return "port";
   // Parks come in belts, so a curved park road often leads into the next one.
-  if (gridNoise(seed + 31, ix / 3.5, iz / 3.5) > 0.72 || unit(gridHash(seed, ix, iz, 7)) < 0.05) {
+  if (gridNoise(seed + 31, ix / 3.5, iz / 3.5) > 0.72 - style.parks || unit(gridHash(seed, ix, iz, 7)) < 0.05) {
     if (Math.abs(ix - 4) + Math.abs(iz) > 1) return "ravine";
   }
   return "residential";
@@ -216,6 +236,7 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
   const j0 = opts.j0 ?? 0;
   const blockSize = opts.blockSize ?? 44;
   const roadWidth = opts.roadWidth ?? 14;
+  const style = opts.style ?? DEFAULT_STYLE;
   const step = blockSize + roadWidth;
   const size = n * step + roadWidth;
 
@@ -227,7 +248,7 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
   const works: Works[] = [];
   const ice: Rect[] = [];
   const closedEdges = new Set<string>();
-  const skyways = skywaysFor(seed, i0, j0, n, step, roadWidth);
+  const skyways = skywaysFor(seed, i0, j0, n, step, roadWidth, style.sky);
   const pillars: Rect[] = [];
   // The street under a raised road is closed, and has no other hazards.
   const skyEdges = new Set<string>();
@@ -262,7 +283,7 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
         const cz = ns ? (j + 0.5) * step + roadWidth / 2 : j * step + roadWidth / 2;
         // Keep the start clear.
         const nearStart = Math.abs(i - 4) <= 1 && Math.abs(j) <= 1;
-        if (h < 0.07 && !nearStart) {
+        if (h < style.works && !nearStart) {
           const half = roadWidth / 2;
           const rect: Rect = ns
             ? { minX: cx - half, maxX: cx + half, minZ: cz - 0.6, maxZ: cz + 0.6 }
@@ -270,12 +291,12 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
           const edge = edgeKey({ i, j }, ns ? { i, j: j + 1 } : { i: i + 1, j });
           works.push({ rect, edge, ns });
           closedEdges.add(edge);
-        } else if (h < 0.17) {
+        } else if (h < style.works + style.ice) {
           // A sheet of black ice, most of the segment long.
           const len = rng01(seed, i, j, ns ? 45 : 47) * 18 + 12;
           const half = roadWidth / 2 - 0.5;
           ice.push(ns ? { minX: cx - half, maxX: cx + half, minZ: cz - len / 2, maxZ: cz + len / 2 } : { minX: cx - len / 2, maxX: cx + len / 2, minZ: cz - half, maxZ: cz + half });
-        } else if (h < 0.2 && !nearStart) {
+        } else if (h < style.works + style.ice + style.ramps && !nearStart) {
           // A ramp in one lane, facing the way that lane drives.
           const fwd = unit(gridHash(seed, i, j, 49)) < 0.5 ? 1 : -1;
           const lane = fwd * (roadWidth / 4);
@@ -293,7 +314,7 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
       const x0 = ix * step + roadWidth;
       const z0 = iz * step + roadWidth;
       const rect: Rect = { minX: x0, maxX: x0 + blockSize, minZ: z0, maxZ: z0 + blockSize };
-      const district = districtAt(seed, ix, iz);
+      const district = districtAt(seed, ix, iz, style);
 
       let alley: Rect | null = null;
       if (district !== "ravine" && rng.chance(0.3)) {
@@ -411,6 +432,7 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
     closedEdges,
     ice,
     ramps,
+    style,
     skyways,
     pillars,
   };
@@ -424,7 +446,7 @@ export function generateCity(seed: number, opts: CityOptions = {}): City {
  */
 export function moveWindow(city: City, i0: number, j0: number): void {
   if (city.i0 === i0 && city.j0 === j0) return;
-  const next = generateCity(city.seed, { n: city.n, i0, j0, blockSize: city.blockSize, roadWidth: city.roadWidth });
+  const next = generateCity(city.seed, { n: city.n, i0, j0, blockSize: city.blockSize, roadWidth: city.roadWidth, style: city.style });
   const jobs = city.jobs;
   Object.assign(city, next);
   city.jobs = jobs;
@@ -577,7 +599,7 @@ export function compassHeading(dx: number, dz: number): string {
  * six blocks, and a stretch gets a raised road from its hash, so every window
  * agrees. East-west ones that would cross a north-south one are left out.
  */
-function skywaysFor(seed: number, i0: number, j0: number, n: number, step: number, rw: number): Skyway[] {
+function skywaysFor(seed: number, i0: number, j0: number, n: number, step: number, rw: number, rate: number): Skyway[] {
   const make = (ns: boolean, line: number, a: number): Skyway => {
     const node = a * step + rw / 2;
     return { ns, line: line * step + rw / 2, t0: node + rw / 2 + 1, t1: node + 4 * step - rw / 2 - 1, w: SKY_W, h: SKY_H, ramp: step - rw - 2 };
@@ -587,7 +609,7 @@ function skywaysFor(seed: number, i0: number, j0: number, n: number, step: numbe
   const nsList: Array<{ line: number; a: number }> = [];
   for (let i = i0 - 2; i <= i0 + n + 2; i++) {
     for (let k = Math.floor((j0 - 6) / 6); k <= Math.floor((j0 + n + 6) / 6); k++) {
-      if (unit(gridHash(seed, i, k, 61)) >= 0.2) continue;
+      if (unit(gridHash(seed, i, k, 61)) >= rate) continue;
       const a = 6 * k + 1;
       if (startArea(true, i, a)) continue;
       nsList.push({ line: i, a });
@@ -599,7 +621,7 @@ function skywaysFor(seed: number, i0: number, j0: number, n: number, step: numbe
   for (const s of nsList) if (inWin(true, s.line, s.a)) out.push(make(true, s.line, s.a));
   for (let j = j0 - 2; j <= j0 + n + 2; j++) {
     for (let k = Math.floor((i0 - 9) / 6); k <= Math.floor((i0 + n + 6) / 6); k++) {
-      if (unit(gridHash(seed, j, k, 63)) >= 0.2) continue;
+      if (unit(gridHash(seed, j, k, 63)) >= rate) continue;
       const a = 6 * k + 4;
       if (startArea(false, j, a) || !inWin(false, j, a)) continue;
       // Skip one that would meet a north-south raised road.

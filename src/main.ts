@@ -1,5 +1,6 @@
 import "./style.css";
-import { generateCity } from "./city/city";
+import { type City, generateCity } from "./city/city";
+import { type Stage, stageForNight } from "./city/stages";
 import { dist } from "./core/math";
 import { Audio } from "./audio";
 import { Input } from "./input";
@@ -36,8 +37,16 @@ const saveCampaign = (c: Campaign) => {
   }
 };
 
-const city = generateCity(seed);
 let campaign = loadCampaign();
+// ?night=N starts at that night of the campaign (to try a later stage).
+{
+  const n = Number(params.get("night"));
+  if (Number.isInteger(n) && n >= 1 && n <= NIGHTS) campaign = { ...campaign, night: n };
+}
+// Each stage of the campaign is its own part of town, with its own map.
+const cityFor = (st: Stage): City => generateCity(seed + st.seedOffset, st.city);
+let stage = stageForNight(campaign.night);
+let city = cityFor(stage);
 const canvas = document.getElementById("view") as HTMLCanvasElement;
 const mobile = matchMedia("(pointer: coarse)").matches || Math.min(window.innerWidth, window.innerHeight) < 600;
 const renderer = new Renderer(canvas, city, mobile);
@@ -49,11 +58,20 @@ let game: Game;
 let endShown = false;
 
 function newNight() {
+  const st = stageForNight(campaign.night);
+  const fresh = st.id !== stage.id;
+  if (fresh) {
+    stage = st;
+    city = cityFor(st);
+    renderer.setCity(city);
+    hud.setCity(city);
+  }
   game = new Game(city, campaign, dispatchUrl ? new RemoteDispatcher(dispatchUrl) : undefined);
   endShown = false;
   hud.hideEnd();
   hud.clearRadio();
   hud.showBriefing(game, pick);
+  if (fresh || campaign.night === st.from) hud.toast(`New area: ${st.name}. ${st.blurb}`);
   (window as unknown as { __nightShift: unknown }).__nightShift = { game, city, campaign, renderer };
 }
 

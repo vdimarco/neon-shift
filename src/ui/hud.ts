@@ -1,3 +1,4 @@
+import { stageForNight } from "../city/stages";
 import { gridHeading, toWorld } from "../core/warp";
 import { City, crossStreets, roadPath, windowOrigin } from "../city/city";
 import { dist, len as len2 } from "../core/math";
@@ -11,6 +12,12 @@ export class Hud {
   private miniBase: HTMLCanvasElement;
   private toastTimer = 0;
   private city: City;
+
+  /** A new stage: map the new part of town. */
+  setCity(city: City) {
+    this.city = city;
+    this.baseAt = "";
+  }
 
   constructor(city: City) {
     this.city = city;
@@ -349,7 +356,8 @@ export class Hud {
   showBriefing(game: Game, onPick: (id: string) => void) {
     const el = $("briefing");
     el.classList.add("show");
-    $("brief-night").textContent = `Night ${game.night} of ${NIGHTS}`;
+    const stage = stageForNight(game.night);
+    $("brief-night").textContent = `Night ${game.night} of ${NIGHTS} · ${stage.name}`;
     $("brief-bank").textContent = `Bank: $${game.campaign.bank.toLocaleString()}`;
     const list = $("jobs");
     list.innerHTML = "";

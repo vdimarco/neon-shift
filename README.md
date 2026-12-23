@@ -137,6 +137,7 @@ This list grows as the build goes on.
 | --- | --- |
 | Claude (Anthropic) | Wrote the design doc, the code and the tests with the developer |
 | Claude API (`claude-opus-5-5`) | Runs the police dispatcher during play: picks each police move and writes the radio line |
+| Tirion (Sonar's coding agent, on Claude Opus 5.5) | Fixed seven bugs found by [All-Night Playtest](https://github.com/vdimarco/all-night-playtest), an overnight AI playtest of this game, and wrote a test for each |
 | Higgsfield image generation (`gpt_image_2_6`) | Made the building, shop front and road textures and the four car pictures in `public/art` |
 | Higgsfield image-to-3D (`meshy_v7_image_to_3d`) | Turned AI-made reference pictures into the 3D cars, buildings and street props in `public/models` |
 | Browser speech synthesis | Reads the police radio lines out loud (built into the browser) |

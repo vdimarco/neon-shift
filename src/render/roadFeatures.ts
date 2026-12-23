@@ -23,7 +23,7 @@ const iceMat = new THREE.MeshPhysicalMaterial({
   opacity: 0.42,
   depthWrite: false,
 });
-const rampMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.4 });
+const rampMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.15 });
 
 function paintStripes(geo: THREE.BufferGeometry, axis: "x" | "z", every: number, a: THREE.Color, b: THREE.Color) {
   const pos = geo.getAttribute("position") as THREE.BufferAttribute;
@@ -140,15 +140,13 @@ export function buildRoadFeatures(city: City): THREE.Group {
 
   // ---- Ramps: a striped steel wedge rising toward its direction.
   const ramps: THREE.BufferGeometry[] = [];
-  const shape = new THREE.Shape([new THREE.Vector2(-2.2, 0), new THREE.Vector2(2.2, 0), new THREE.Vector2(2.2, 0.95)]);
   for (const r of city.ramps) {
     const cx = (r.rect.minX + r.rect.maxX) / 2;
     const cz = (r.rect.minZ + r.rect.maxZ) / 2;
     if (!mine(cx, cz)) continue;
-    // The wedge profile is in XY rising toward +x, extruded 4.2 m along z.
-    let g: THREE.BufferGeometry = new THREE.ExtrudeGeometry(shape, { depth: 4.2, bevelEnabled: false });
-    g.translate(0, 0, -2.1);
-    g = paintStripes(g, "z", 0.7, YELLOW, BLACK);
+    // A steel wedge rising toward +x: yellow and black bands across the slope,
+    // grey sides and back, so it reads as a ramp from any side.
+    const g = rampGeometry();
     g.rotateY(-Math.atan2(r.dir.z, r.dir.x));
     g.translate(cx, 0.02, cz);
     ramps.push(g);
@@ -156,4 +154,34 @@ export function buildRoadFeatures(city: City): THREE.Group {
   if (ramps.length) group.add(new THREE.Mesh(mergeGeometries(ramps), rampMat));
 
   return group;
+}
+
+const STEEL = new THREE.Color(0x5b6068);
+const STEEL_DARK = new THREE.Color(0x3a3e45);
+
+/** The ramp wedge: 4.4 m long (x), 4.2 m wide (z), 0.95 m high at the far end. */
+function rampGeometry(): THREE.BufferGeometry {
+  const L = 2.2, W = 2.1, H = 0.95, BANDS = 8;
+  const pos: number[] = [];
+  const col: number[] = [];
+  const tri = (a: number[], b: number[], c: number[], k: THREE.Color) => {
+    pos.push(...a, ...b, ...c);
+    for (let i = 0; i < 3; i++) col.push(k.r, k.g, k.b);
+  };
+  const quad = (a: number[], b: number[], c: number[], d: number[], k: THREE.Color) => (tri(a, b, c, k), tri(a, c, d, k));
+  const y = (x: number) => ((x + L) / (2 * L)) * H;
+  for (let i = 0; i < BANDS; i++) {
+    const x0 = -L + (2 * L * i) / BANDS;
+    const x1 = -L + (2 * L * (i + 1)) / BANDS;
+    quad([x0, y(x0), W], [x1, y(x1), W], [x1, y(x1), -W], [x0, y(x0), -W], i % 2 === 0 ? YELLOW : BLACK);
+  }
+  tri([-L, 0, W], [L, 0, W], [L, H, W], STEEL);
+  tri([-L, 0, -W], [L, H, -W], [L, 0, -W], STEEL);
+  quad([L, 0, W], [L, 0, -W], [L, H, -W], [L, H, W], STEEL_DARK);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(new Array((pos.length / 3) * 2).fill(0), 2));
+  g.computeVertexNormals();
+  return g;
 }

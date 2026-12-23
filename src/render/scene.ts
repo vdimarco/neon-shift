@@ -13,6 +13,7 @@ import { Debris, isDown } from "./debris";
 import { CAR_LAYER, Frame, MotionBlurPass, ScenePass, TAAPass, endFrame, filmSupported, looksBroken } from "./post";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { installHeightFog, pbrify, setDetail } from "./pbr";
+import { Impact } from "./impact";
 import { Life, Mover, Particles, PedHit, PersonMesh, Walker, makePerson, posePerson } from "./life";
 import { Ped, animatePed, loadPeds, makePed, pedsReady } from "./peds";
 import { radial } from "./textures";
@@ -26,20 +27,34 @@ const TRAFFIC_LOOK: Record<string, CarLook> = { sedan: "sedan", taxi: "taxi", va
 
 /** Final touch in screen space: a vignette, a cool-shadow and warm-light grade, and a little film grain. */
 const GradeShader = {
-  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGrain: { value: 0.055 } },
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uGrain: { value: 0.055 }, uPunch: { value: 0 } },
   vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uTime; uniform float uGrain; varying vec2 vUv;
+    uniform sampler2D tDiffuse; uniform float uTime; uniform float uGrain; uniform float uPunch; varying vec2 vUv;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + uTime) * 43758.5453); }
     void main() {
-      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      vec3 c;
+      if (uPunch > 0.01) {
+        // A crash: zoom blur toward the centre, a colour fringe at the edges, a hot flash.
+        vec2 dir = vUv - 0.5;
+        vec3 acc = vec3(0.0);
+        for (int i = 0; i < 6; i++) {
+          vec2 q = vUv - dir * (float(i) / 6.0) * 0.06 * uPunch;
+          vec2 off = dir * 0.012 * uPunch;
+          acc += vec3(texture2D(tDiffuse, q + off).r, texture2D(tDiffuse, q).g, texture2D(tDiffuse, q - off).b);
+        }
+        c = acc / 6.0;
+        c += vec3(1.0, 0.82, 0.62) * 0.35 * uPunch * uPunch;
+      } else {
+        c = texture2D(tDiffuse, vUv).rgb;
+      }
       float l = dot(c, vec3(0.299, 0.587, 0.114));
       // Gritty grade: pull the colour down, cold shadows, sodium-warm highlights, crushed blacks.
       c = mix(vec3(l), c, 0.72);
       c = mix(c * vec3(0.86, 0.96, 1.08), c * vec3(1.1, 0.98, 0.84), smoothstep(0.12, 0.65, l));
       c = max(c - 0.015, 0.0) * 1.04;
       vec2 d = vUv - 0.5;
-      c *= 1.0 - dot(d, d) * 1.25;
+      c *= 1.0 - dot(d, d) * (1.25 + uPunch * 1.6);
       c += (hash(vUv * 1000.0) - 0.5) * uGrain;
       gl_FragColor = vec4(c, 1.0);
     }`,
@@ -411,7 +426,11 @@ export class Renderer {
     this.composer.addPass(this.scenePass);
     this.composer.addPass(this.taa);
     this.composer.addPass(this.blur);
-    this.film = !/[?&]film=0/.test(location.search) && filmSupported(this.renderer);
+    // The film pipeline is on by default only in builds made with VITE_FILM_DEFAULT=1
+    // (the test page) until it is checked on real devices; ?film=1 or ?film=0 picks.
+    const q = location.search;
+    const want = /[?&]film=1/.test(q) || (import.meta.env.VITE_FILM_DEFAULT === "1" && !/[?&]film=0/.test(q));
+    this.film = want && filmSupported(this.renderer);
     // Bloom reads the high-range picture, so only what is brighter than white glows.
     this.bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.3, 0.55, 1.15);
     this.composer.addPass(this.bloom);
@@ -433,7 +452,7 @@ export class Renderer {
     this.skids.frustumCulled = false;
     this.spray = new Particles(SPRAY, 0xeef3fb, 60);
     this.sparks = new Particles(SPARKS, 0xffb040, 24, true);
-    this.scene.add(this.skids, this.spray.points, this.sparks.points);
+    this.scene.add(this.skids, this.spray.points, this.sparks.points, this.impact.group);
     this.setLevel(mobile ? 1 : 2);
   }
 
@@ -444,6 +463,7 @@ export class Renderer {
   private blur: MotionBlurPass;
   private lastCam = new THREE.Vector3();
   private lastCar: THREE.Vector3 | null = null;
+  private impact = new Impact();
   private plainPass: RenderPass;
   /** False when the film pipeline is off: unsupported, turned off by ?film=0, or found broken. */
   private film = true;
@@ -525,10 +545,14 @@ export class Renderer {
     return this.level;
   }
 
-  /** A hard hit: sparks fly and the camera shakes. */
-  crash(speed: number, at: { x: number; z: number }) {
-    this.shake = Math.min(1.2, this.shake + speed / 25);
-    const n = Math.min(40, Math.round(speed * 2));
+  /**
+   * A hard hit: sparks, glass and smoke fly, the light flashes, the camera
+   * kicks and shakes, and the screen punches. Returns the hit-stop in seconds.
+   */
+  crash(speed: number, at: { x: number; z: number }, dir: { x: number; z: number } = { x: 0, z: 1 }): number {
+    this.shake = Math.min(1.6, this.shake + speed / 16);
+    const stop = this.impact.crash(speed, at, dir);
+    const n = Math.min(90, Math.round(speed * 4));
     for (let k = 0; k < n; k++) {
       const i = Math.floor(Math.random() * SPARKS);
       this.sparks.pos.set([at.x, 0.8, at.z], i * 3);
@@ -538,6 +562,7 @@ export class Renderer {
       this.sparkLife[i] = 0.4 + Math.random() * 0.5;
       this.sparks.size[i] = 0.25;
     }
+    return stop;
   }
 
   private effects(game: Game, dt: number) {
@@ -601,6 +626,9 @@ export class Renderer {
     }
     this.sparks.flush();
     this.shake = Math.max(0, this.shake - dt * 2.5);
+    const sp = Math.hypot(p.vel.x, p.vel.z);
+    this.impact.update(dt, game.onFoot ? null : { x: p.pos.x, z: p.pos.z, heading: p.heading, damage: p.damage, speed: sp });
+    this.grade.uniforms.uPunch.value = this.impact.punch;
   }
 
   private makeBeacon(color: number): THREE.Group {
@@ -636,6 +664,7 @@ export class Renderer {
     for (const ch of this.chunks.values()) ch.life.setScale(px);
     this.spray.mat.uniforms.uScale.value = px;
     this.sparks.mat.uniforms.uScale.value = px;
+    this.impact.setScale(px);
   }
 
   private syncCar(map: Map<number, CarMesh>, id: number, look: CarLook, color: number | undefined, pos: { x: number; z: number }, heading: number, braking: boolean, phase: number) {
@@ -904,11 +933,13 @@ export class Renderer {
     if (this.shake > 0) {
       const a = this.shake * this.shake;
       this.camera.position.x += (Math.random() - 0.5) * a * 1.6;
+      this.camera.position.y += (Math.random() - 0.5) * a * 0.8;
       this.camera.position.z += (Math.random() - 0.5) * a * 1.6;
     }
+    this.camera.position.add(this.impact.kick);
     this.camera.lookAt(this.camTarget);
     this.sky.position.copy(this.camera.position);
-    const fov = (this.view === "chase" ? 58 : 50) + Math.min(10, speed * 0.2);
+    const fov = (this.view === "chase" ? 58 : 50) + Math.min(10, speed * 0.2) + this.impact.fovKick;
     if (Math.abs(fov - this.camera.fov) > 0.05) {
       this.camera.fov = fov;
       this.camera.far = this.view === "chase" ? 320 : 1500;

@@ -108,6 +108,7 @@ function watchFrameRate(dt: number) {
 const STEP = 1 / 60;
 let acc = 0;
 let last = performance.now();
+let hitStop = 0;
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -121,7 +122,9 @@ function frame(now: number) {
     hud.toast(audio.muted ? "Sound off" : "Sound on");
   }
 
-  acc += dt;
+  // Hit-stop: the world nearly freezes for a moment so a crash lands.
+  if (hitStop > 0) hitStop -= dt;
+  acc += hitStop > 0 ? dt * 0.12 : dt;
   while (acc >= STEP) {
     game.step(STEP, input.read());
     acc -= STEP;
@@ -136,12 +139,15 @@ function frame(now: number) {
     }
     if (ev.type === "street") {
       renderer.knock(ev.hit.id, ev.hit.vx, ev.hit.vz, ev.hit.how);
-      if (ev.player) audio.crash(Math.max(5, Math.hypot(ev.hit.vx, ev.hit.vz) * 0.6));
+      if (ev.player) {
+        const v = Math.hypot(ev.hit.vx, ev.hit.vz);
+        audio.crash(Math.max(5, v * 0.6));
+        if (v > 12) hitStop = Math.max(hitStop, renderer.crash(v * 0.7, game.player.pos, { x: Math.cos(game.player.heading), z: Math.sin(game.player.heading) }));
+      }
     }
     if (ev.type === "crash") {
       audio.crash(ev.speed);
-      renderer.crash(ev.speed, game.player.pos);
-      if (ev.speed > 10) navigator.vibrate?.(Math.min(120, ev.speed * 5));
+      hitStop = Math.max(hitStop, renderer.crash(ev.speed, game.player.pos, { x: Math.cos(game.player.heading), z: Math.sin(game.player.heading) }));
     }
   }
 
@@ -154,6 +160,7 @@ function frame(now: number) {
 
   const nearest = game.units.reduce((m, u) => Math.min(m, dist(u.car.pos, game.player.pos)), Infinity);
   audio.update(Math.hypot(game.player.vel.x, game.player.vel.z), nearest, game.time);
+  audio.urgency = Math.min(1, game.heat / 3);
   document.body.classList.toggle("menu", game.phase === "briefing" || endShown);
   hud.update(game, dt);
   renderer.render(game, dt);

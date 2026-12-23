@@ -121,6 +121,22 @@ export class Hud {
     this.drawMini(game);
   }
 
+  /** Where the GPS leads: the job before the alarm, then the nearest safehouse. */
+  private gpsTarget(game: Game): { pos: { x: number; z: number }; color: string } | null {
+    if (game.job && (game.phase === "drive" || game.phase === "robbing")) return { pos: game.job.pos, color: "#ffb020" };
+    if (game.phase !== "escape") return null;
+    let best: { x: number; z: number } | null = null;
+    let bd = Infinity;
+    for (const sh of this.city.safehouses) {
+      const d = Math.hypot(sh.x - game.player.pos.x, sh.z - game.player.pos.z);
+      if (d < bd) {
+        bd = d;
+        best = sh;
+      }
+    }
+    return best ? { pos: best, color: game.heat === 0 ? "#3ee07a" : "rgba(62,224,122,0.6)" } : null;
+  }
+
   /** The minimap's turn, eased toward the car's heading so it does not jitter. */
   private miniHeading = 0;
 
@@ -151,15 +167,35 @@ export class Hud {
     ctx.translate(o.x * s, o.z * s);
     ctx.drawImage(this.miniBase, 0, 0);
     ctx.restore();
+    // World point to map pixel, for markers drawn upright on top of the turning map.
+    const rot = -Math.PI / 2 - this.miniHeading;
+    const cr = Math.cos(rot);
+    const sr = Math.sin(rot);
+    const toMap = (x: number, z: number) => {
+      const dx = (x - p.pos.x) * s * zoom;
+      const dz = (z - p.pos.z) * s * zoom;
+      return { x: W / 2 + dx * cr - dz * sr, y: H / 2 + dx * sr + dz * cr };
+    };
     const dot = (x: number, z: number, r: number, color: string) => {
       ctx.fillStyle = color;
       ctx.beginPath();
       ctx.arc(x * s, z * s, r / zoom, 0, Math.PI * 2);
       ctx.fill();
     };
-    for (const sh of this.city.safehouses) dot(sh.x, sh.z, 4, game.heat === 0 ? "#3ee07a" : "#2a5a3a");
-    if (game.job && (game.phase === "drive" || game.phase === "robbing")) dot(game.job.pos.x, game.job.pos.z, 5, "#ffb020");
-    if (game.phase === "briefing") for (const j of game.jobs) dot(j.pos.x, j.pos.z, 4, "#ffb020");
+    // GPS: a route along the streets to where you need to go next.
+    const target = this.gpsTarget(game);
+    if (target) {
+      const route = gpsRoute(this.city, p.pos, p.heading, target.pos);
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      for (const [w, c] of [[7, "rgba(0,0,0,0.6)"], [4, target.color]] as const) {
+        ctx.strokeStyle = c;
+        ctx.lineWidth = w / zoom;
+        ctx.beginPath();
+        route.forEach((q, k) => (k ? ctx.lineTo(q.x * s, q.z * s) : ctx.moveTo(q.x * s, q.z * s)));
+        ctx.stroke();
+      }
+    }
     for (const r of game.roadblocks) {
       ctx.fillStyle = "#ff6a00";
       ctx.fillRect(r.rect.minX * s, r.rect.minZ * s, (r.rect.maxX - r.rect.minX) * s, (r.rect.maxZ - r.rect.minZ) * s);
@@ -174,6 +210,54 @@ export class Hud {
     const blink = Math.floor(game.time * 6) % 2 === 0;
     for (const u of game.units) dot(u.car.pos.x, u.car.pos.z, 3, blink ? "#ff3040" : "#3070ff");
     ctx.restore();
+    // Places, drawn upright: safehouse garages and the job.
+    const R = W / 2 - 4;
+    const onMap = (q: { x: number; y: number }) => Math.hypot(q.x - W / 2, q.y - H / 2) < R - 6;
+    const safeOn = game.heat === 0 && game.phase === "escape";
+    for (const sh of this.city.safehouses) {
+      const q = toMap(sh.x, sh.z);
+      if (onMap(q)) garage(ctx, q.x, q.y, W < 120 ? 4 : 6, safeOn ? "#3ee07a" : "rgba(62,224,122,0.55)");
+    }
+    const jobs = game.phase === "briefing" ? game.jobs : game.job && (game.phase === "drive" || game.phase === "robbing") ? [game.job] : [];
+    for (const j of jobs) {
+      const q = toMap(j.pos.x, j.pos.z);
+      if (onMap(q)) star(ctx, q.x, q.y, W < 120 ? 5 : 7, "#ffb020");
+    }
+    // Off the map: an arrow on the rim points to it, with how far it is.
+    if (target) {
+      const q = toMap(target.pos.x, target.pos.z);
+      if (!onMap(q)) {
+        const a = Math.atan2(q.y - H / 2, q.x - W / 2);
+        const ex = W / 2 + Math.cos(a) * (R - 6);
+        const ey = H / 2 + Math.sin(a) * (R - 6);
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(a);
+        ctx.fillStyle = target.color;
+        ctx.strokeStyle = "rgba(0,0,0,0.7)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(6, 0);
+        ctx.lineTo(-5, 5);
+        ctx.lineTo(-5, -5);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fill();
+        ctx.restore();
+        const d = Math.hypot(target.pos.x - p.pos.x, target.pos.z - p.pos.z);
+        ctx.font = `600 ${W < 120 ? 8 : 10}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const tx = W / 2 + Math.cos(a) * (R - (W < 120 ? 22 : 32));
+        const ty = H / 2 + Math.sin(a) * (R - (W < 120 ? 22 : 32));
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(0,0,0,0.8)";
+        const label = d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d / 10) * 10} m`;
+        ctx.strokeText(label, tx, ty);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d / 10) * 10} m`, tx, ty);
+      }
+    }
     // The player: an arrow in the middle, always pointing up.
     ctx.save();
     ctx.translate(W / 2, H / 2);
@@ -254,4 +338,64 @@ export class Hud {
 /** An angle folded into -pi..pi. */
 function wrap(a: number) {
   return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+/**
+ * A GPS route on the road grid: along the road you are on, one turn, then on
+ * to the place. Of the two L-shaped routes it takes the one that starts the
+ * way the car already faces, so the line does not tell you to turn round.
+ */
+function gpsRoute(city: City, from: { x: number; z: number }, heading: number, to: { x: number; z: number }) {
+  const step = city.blockSize + city.roadWidth;
+  const road = (v: number) => Math.round((v - city.roadWidth / 2) / step) * step + city.roadWidth / 2;
+  const ax = road(from.x);
+  const az = road(from.z);
+  const bx = road(to.x);
+  const bz = road(to.z);
+  // On a north-south road (x near a road line), drive along z first, and the other way round.
+  const onNS = Math.abs(from.x - ax) < Math.abs(from.z - az);
+  const alongX = Math.abs(Math.cos(heading)) > Math.abs(Math.sin(heading));
+  const xFirst = alongX || !onNS;
+  const pts = [{ x: from.x, z: from.z }];
+  if (xFirst) {
+    pts.push({ x: from.x, z: az }, { x: bx, z: az }, { x: bx, z: bz });
+  } else {
+    pts.push({ x: ax, z: from.z }, { x: ax, z: bz }, { x: bx, z: bz });
+  }
+  pts.push({ x: to.x, z: to.z });
+  return pts;
+}
+
+/** A small garage: a box with a roof and a door, the safehouse mark. */
+function garage(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+  ctx.fillStyle = color;
+  ctx.strokeStyle = "rgba(0,0,0,0.7)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x - r, y + r);
+  ctx.lineTo(x - r, y - r * 0.2);
+  ctx.lineTo(x, y - r);
+  ctx.lineTo(x + r, y - r * 0.2);
+  ctx.lineTo(x + r, y + r);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,0.55)";
+  ctx.fillRect(x - r * 0.5, y + r * 0.05, r, r * 0.95);
+}
+
+/** A star, the job mark. */
+function star(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+  ctx.fillStyle = color;
+  ctx.strokeStyle = "rgba(0,0,0,0.75)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let k = 0; k < 10; k++) {
+    const a = -Math.PI / 2 + (k * Math.PI) / 5;
+    const rr = k % 2 === 0 ? r : r * 0.45;
+    ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fill();
 }

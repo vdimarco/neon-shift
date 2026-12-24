@@ -64,6 +64,11 @@ export function maxUnits(heat: number): number {
   return Math.min(8, 1 + heat * 2);
 }
 
+const quietFor = (s: number) => (s < 15 ? "just now" : s < 60 ? "under a minute ago" : "over a minute ago");
+
+/** A callsign the radio can say: units count 1 to 20, then start again. */
+export const callSign = (id: number) => `Unit ${((Math.max(1, id) - 1) % 20) + 1}`;
+
 /** Write the radio line for a move, using real street names from the city. */
 export function radioLine(move: DispatchMove, view: DispatchView, city: City, unitCall: string): string {
   const where = view.lastSeen ? crossStreets(city, view.lastSeen) : "the job site";
@@ -81,7 +86,7 @@ export function radioLine(move: DispatchMove, view: DispatchView, city: City, un
     case "heli":
       return `Air One, you're cleared. Light up ${where}.`;
     case "search":
-      return `Units, sweep the blocks around ${where}. Suspect went quiet ${Math.round(view.secondsSinceSeen)} seconds ago.`;
+      return `Units, sweep the blocks around ${where}. Suspect went quiet ${quietFor(view.secondsSinceSeen)}.`;
     case "hold":
       return view.heat > 0 ? "Dispatch, holding. Keep your eyes open." : "";
   }
@@ -103,7 +108,7 @@ export class ScriptedDispatcher implements Dispatcher {
 
   decide(view: DispatchView, city: City): DispatchDecision {
     const move = this.pick(view, city);
-    const unitCall = move.kind === "send" && move.unitId !== null ? `Unit ${move.unitId}` : `Unit ${this.nextCall()}`;
+    const unitCall = move.kind === "send" && move.unitId !== null ? callSign(move.unitId) : callSign(this.nextCall());
     return { move, line: radioLine(move, view, city, unitCall) };
   }
 

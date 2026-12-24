@@ -1,3 +1,4 @@
+import { type ClipManifest, type Speaker, planLine, speakerOf } from "./radioClips";
 /**
  * All sound is made in the browser: an engine tone, a two-tone siren and a
  * radio voice read by the browser's own speech engine with a static burst.
@@ -115,8 +116,17 @@ export class Audio {
    */
   say(text: string) {
     if (this.muted || !text) return;
-    const field = /^(dispatch|air one|unit|car \d)/i.test(text.trim());
+    const speaker = speakerOf(text);
+    const field = speaker === "field";
     const id = ++this.sayId;
+    // Recorded voices first, when every phrase of the line has a clip.
+    const plan = this.ctx && this.clips ? planLine(text, this.clips[speaker]) : null;
+    if (plan) {
+      this.sayClips(plan, speaker, id).catch(() => {
+        if (id === this.sayId) this.sayBrowser(text, field);
+      });
+      return;
+    }
     if (this.voiceUrl && this.ctx && this.voiceFails < 2) {
       this.sayRecorded(text, field ? "field" : "desk", id).catch(() => {
         this.voiceFails++;
@@ -125,6 +135,58 @@ export class Audio {
       return;
     }
     this.sayBrowser(text, field);
+  }
+
+  /** The recorded radio phrases, by speaker, once the list has loaded. */
+  private clips: Record<Speaker, Set<string>> | null = null;
+  private clipBufs = new Map<string, Promise<AudioBuffer>>();
+  private clipBase = "radio/";
+
+  /** Load the list of recorded radio phrases. */
+  async loadClips(base = "radio/") {
+    try {
+      const res = await fetch(`${base}manifest.json`);
+      if (!res.ok) return;
+      const m = (await res.json()) as ClipManifest;
+      this.clipBase = base;
+      this.clips = { desk: new Set(m.desk), field: new Set(m.field) };
+    } catch {
+      /* no recordings: the other voices read the radio */
+    }
+  }
+
+  private clipBuffer(speaker: Speaker, name: string): Promise<AudioBuffer> {
+    const key = `${speaker}/${name}`;
+    let p = this.clipBufs.get(key);
+    if (!p) {
+      p = fetch(`${this.clipBase}${key}.mp3`)
+        .then((r) => {
+          if (!r.ok) throw new Error(`clip ${r.status}`);
+          return r.arrayBuffer();
+        })
+        .then((b) => this.ctx!.decodeAudioData(b));
+      p.catch(() => this.clipBufs.delete(key));
+      this.clipBufs.set(key, p);
+    }
+    return p;
+  }
+
+  /** Play a line built from recorded phrases, back to back, through the radio. */
+  private async sayClips(plan: string[], speaker: Speaker, id: number) {
+    const ctx = this.ctx!;
+    const bufs = await Promise.all(plan.map((n) => this.clipBuffer(speaker, n)));
+    if (id !== this.sayId || this.muted) return;
+    // Join the phrases into one buffer with short breaths between them.
+    const gap = Math.round(ctx.sampleRate * 0.045);
+    const total = bufs.reduce((n, b) => n + b.length + gap, 0);
+    const out = ctx.createBuffer(1, total, ctx.sampleRate);
+    const data = out.getChannelData(0);
+    let at = 0;
+    for (const b of bufs) {
+      data.set(b.getChannelData(0), at);
+      at += b.length + gap;
+    }
+    this.playRadio(out, 1 + this.urgency * 0.1);
   }
 
   /** Ask the server for the line in a real voice and play it through a radio. */
@@ -147,12 +209,19 @@ export class Audio {
     this.voiceFails = 0;
     // A newer line came in while this one loaded: drop this one.
     if (id !== this.sayId || this.muted) return;
+    this.playRadio(buf);
+  }
+
+  /** Play a voice through the radio: a narrow band, a little grit, squashed level. */
+  private playRadio(buf: AudioBuffer, playbackRate = 1) {
+    const ctx = this.ctx!;
     if ("speechSynthesis" in window) speechSynthesis.cancel();
     this.playing?.stop();
     this.chirp(true);
     this.static();
     const src = ctx.createBufferSource();
     src.buffer = buf;
+    src.playbackRate.value = playbackRate;
     // A radio: a narrow band, a little grit, squashed level.
     const hp = ctx.createBiquadFilter();
     hp.type = "highpass";

@@ -54,6 +54,7 @@ const hud = new Hud(city);
 const input = new Input(window);
 const audio = new Audio();
 audio.voiceUrl = voiceUrl;
+void audio.loadClips();
 let game: Game;
 let endShown = false;
 

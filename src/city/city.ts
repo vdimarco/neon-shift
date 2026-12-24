@@ -208,7 +208,12 @@ export function districtAt(seed: number, ix: number, iz: number, style: CityStyl
   return "residential";
 }
 
-const ORDINALS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh", "Twelfth"];
+const ORDINALS = [
+  "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth",
+  "Eleventh", "Twelfth", "Thirteenth", "Fourteenth", "Fifteenth", "Sixteenth", "Seventeenth", "Eighteenth", "Nineteenth", "Twentieth",
+  "Twenty-first", "Twenty-second", "Twenty-third", "Twenty-fourth", "Twenty-fifth", "Twenty-sixth", "Twenty-seventh", "Twenty-eighth", "Twenty-ninth", "Thirtieth",
+];
+const ordinalSuffix = (k: number) => (k % 100 >= 11 && k % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][k % 10] ?? "th");
 const mod = (a: number, m: number) => ((a % m) + m) % m;
 
 /** Name of north-south street number i, for any i. Names come round again with a part of town. */
@@ -222,7 +227,7 @@ export function streetNameNS(i: number): string {
 export function streetNameEW(j: number): string {
   if (j === 0) return "Lakeshore";
   const k = Math.abs(j);
-  const word = k <= ORDINALS.length ? ORDINALS[k - 1] : `${k}th`;
+  const word = k <= ORDINALS.length ? ORDINALS[k - 1] : `${k}${ordinalSuffix(k)}`;
   return j > 0 ? word : `North ${word}`;
 }
 

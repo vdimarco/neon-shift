@@ -284,8 +284,11 @@ export class Input {
     }
     // Touch play gets steering help, unless the player turned it off (?assist=0).
     const assist = t.active && this.assistOn;
-    return { throttle, steer, handbrake, swap, exit, assist };
+    // Touch play drives forward by itself unless the player turned it off (?autogas=0).
+    const autoGas = t.active && this.autoGasOn;
+    return { throttle, steer, handbrake, swap, exit, assist, autoGas };
   }
 
   assistOn = typeof location === "undefined" || new URLSearchParams(location.search).get("assist") !== "0";
+  autoGasOn = typeof location === "undefined" || new URLSearchParams(location.search).get("autogas") !== "0";
 }

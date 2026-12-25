@@ -75,6 +75,8 @@ export interface PlayerInput extends CarInput {
   exit?: boolean;
   /** Touch play: the car keeps to the street's bend and slides less. */
   assist?: boolean;
+  /** Touch play: the car drives forward by itself when no pedal is held. */
+  autoGas?: boolean;
 }
 
 /** Tyre grip for touch play, so the car slides less under a thumb. */
@@ -286,7 +288,8 @@ export class Game {
       stepFoot(this.player, input, dt, this.city, this.obstacles());
     } else {
       const help = input.assist && !input.handbrake;
-      const drive = help ? { ...input, steer: assistSteer(this.city, this.player, input.steer) } : input;
+      let drive = help ? { ...input, steer: assistSteer(this.city, this.player, input.steer) } : input;
+      if (input.autoGas && input.throttle === 0) drive = { ...drive, throttle: this.autoThrottle() };
       const res = stepCar(this.player, drive, help ? ASSIST_SPEC : PLAYER_CAR, dt, this.city, this.obstacles());
       if (res.impact > 7) this.events.push({ type: "crash", speed: res.impact });
     }
@@ -325,6 +328,24 @@ export class Game {
    */
   crewPlan: { door: Vec2; start: number; end: number } | null = null;
   private crewBack = false;
+
+  /**
+   * Gas for touch play when no pedal is held: drive on, but ease off and stop
+   * at the job marker, and hold still while the crew is inside.
+   */
+  private autoThrottle(): number {
+    if (this.phase === "robbing") return Math.abs(forwardSpeed(this.player)) > 0.5 ? -1 : 0;
+    if (this.phase === "drive" && this.job) {
+      const d = dist(this.player.pos, this.job.pos);
+      const v = forwardSpeed(this.player);
+      if (d < 40) {
+        // Aim for a speed that falls to zero at the marker.
+        const want = Math.max(0, (d - ROB_RADIUS * 0.5) * 0.45);
+        return v > want + 1 ? -1 : v < want - 1 ? 0.5 : 0;
+      }
+    }
+    return 1;
+  }
 
   private stepDrive() {
     if (!this.job) return;

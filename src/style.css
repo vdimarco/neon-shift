@@ -1,18 +1,18 @@
 :root {
   --ink: #eef2f8;
   --muted: #9aa6bb;
-  --panel: rgba(8, 12, 22, 0.72);
+  --panel: rgba(6, 8, 12, 0.58);
   --amber: #ffb020;
   --red: #ff3b4a;
-  --green: #3ee07a;
+  --green: #8fd6a8;
   font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: #05070d; color: var(--ink); overflow: hidden; }
 #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-.panel { position: fixed; background: var(--panel); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 10px 14px; backdrop-filter: blur(4px); }
+.panel { position: fixed; background: var(--panel); border: 0; border-left: 2px solid rgba(255,255,255,0.22); border-radius: 2px; padding: 10px 14px; backdrop-filter: blur(6px); }
 .small { font-size: 12px; color: var(--muted); letter-spacing: 0.04em; }
-.label { color: var(--muted); font-size: 12px; display: inline-block; width: 52px; }
+.label { color: var(--muted); font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; display: inline-block; width: 56px; }
 .row { font-size: 15px; margin-top: 4px; font-variant-numeric: tabular-nums; }
 #hud-top-left { top: 14px; left: 14px; min-width: 190px; }
 #hud-top-right { top: 14px; right: 14px; text-align: right; min-width: 210px; }
@@ -23,15 +23,15 @@ html, body { margin: 0; height: 100%; background: #05070d; color: var(--ink); ov
 #status.amber { color: var(--amber); }
 #status.green { color: var(--green); }
 @keyframes pulse { from { opacity: 1; } to { opacity: 0.45; } }
-.bar { display: inline-block; width: 110px; height: 8px; background: rgba(255,255,255,0.12); border-radius: 4px; vertical-align: middle; overflow: hidden; }
-#damage { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, var(--red), var(--amber), var(--green)); }
+.bar { display: inline-block; width: 110px; height: 3px; background: rgba(255,255,255,0.14); border-radius: 0; vertical-align: middle; overflow: hidden; }
+#damage { display: block; height: 100%; width: 100%; background: #d9dde4; }
 #radio { left: 14px; bottom: 14px; width: min(520px, 60vw); }
 .radio-head { margin-bottom: 4px; }
 .radio-line { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 13px; line-height: 1.35; padding: 3px 0; color: #cfe3ff; }
 .radio-line:not(:first-child) { opacity: 0.55; }
 .radio-tag { color: #7fa6d9; font-size: 10px; border: 1px solid #3a557a; border-radius: 3px; padding: 0 4px; margin-right: 4px; }
 .radio-tag.ai { color: var(--amber); border-color: #7a5a1a; }
-#minimap { position: fixed; right: 14px; bottom: 14px; width: 220px; height: 220px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); }
+#minimap { position: fixed; right: 14px; bottom: 14px; width: 220px; height: 220px; border-radius: 50%; pointer-events: none; }
 #toast { position: fixed; top: 18%; left: 50%; transform: translateX(-50%); background: var(--panel); padding: 10px 18px; border-radius: 8px; font-size: 16px; opacity: 0; transition: opacity 0.3s; pointer-events: none; max-width: 80vw; text-align: center; }
 #toast.show { opacity: 1; }
 #help { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); }
@@ -43,6 +43,14 @@ html, body { margin: 0; height: 100%; background: #05070d; color: var(--ink); ov
 .card h1.safe { color: var(--green); }
 .card h1.busted, .card h1.wrecked { color: var(--red); }
 .card p { color: #c4cddc; line-height: 1.5; }
+.card { position: relative; }
+.hero { float: right; width: 240px; margin: -6px -6px 6px 16px; text-align: center; }
+.hero img { display: block; filter: drop-shadow(0 6px 10px rgba(0,0,0,0.6)); }
+.hero-main { width: 100%; }
+.hero-row { display: flex; gap: 4px; margin-top: -6px; }
+.hero-row img { width: 33%; opacity: 0.85; }
+.end-car { float: right; width: 180px; margin: -6px -6px 6px 12px; filter: drop-shadow(0 6px 10px rgba(0,0,0,0.6)); }
+.end-car.wrecked { filter: grayscale(0.8) brightness(0.6) drop-shadow(0 6px 10px rgba(0,0,0,0.6)); transform: rotate(-8deg); }
 .sub { color: var(--muted); margin-top: 4px; }
 #jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
 .job { text-align: left; background: #121a2c; border: 1px solid #263452; color: var(--ink); border-radius: 10px; padding: 14px; cursor: pointer; font: inherit; position: relative; }
@@ -53,3 +61,115 @@ html, body { margin: 0; height: 100%; background: #05070d; color: var(--ink); ov
 .job-risk, .job-dist { font-size: 12px; color: var(--muted); }
 button.primary { background: var(--amber); color: #111; border: 0; border-radius: 8px; padding: 10px 18px; font: inherit; font-weight: 700; cursor: pointer; }
 @media (max-width: 700px) { #minimap { width: 140px; height: 140px; } #help { display: none; } }
+
+/* ---- Touch controls and phone layout ---- */
+html, body, #view { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+#touch, #soundbtn { display: none; }
+body.touch #touch { display: block; }
+body.menu #touch { display: none; }
+#radio:has(#radio-log:empty) { display: none; }
+body.touch #soundbtn { display: block; }
+body.touch #help, body.touch .keys-hint, body.touch .job-key { display: none; }
+#stick {
+  position: fixed; width: 150px; height: 64px; border-radius: 32px; transform: translate(-50%, -50%);
+  background: rgba(6, 8, 12, 0.28); border: 1px solid rgba(255,255,255,0.18);
+  display: none; align-items: center; justify-content: center; pointer-events: none;
+}
+/* Until the first drag, a faint ring bottom left says how to steer. */
+body.touch:not(.steered) #stick { display: flex; left: calc(100px + env(safe-area-inset-left)); top: auto; bottom: calc(26px + env(safe-area-inset-bottom)); transform: none; opacity: 0.7; }
+body.steering #stick, body.tilting.steering #stick { display: flex; }
+#knob { width: 52px; height: 52px; border-radius: 50%; background: rgba(230, 234, 240, 0.16); border: 1.5px solid rgba(255,255,255,0.7); pointer-events: none; transition: transform 0.05s linear; }
+#stick .hint { position: absolute; bottom: -16px; font-size: 9px; color: var(--muted); letter-spacing: 0.2em; text-transform: uppercase; pointer-events: none; }
+#pedals {
+  position: fixed; right: calc(14px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom));
+  display: grid; grid-template-columns: 70px 84px; grid-template-rows: 52px 80px; gap: 10px; touch-action: none;
+}
+.tbtn {
+  border-radius: 10px; border: 1px solid rgba(255,255,255,0.22); background: rgba(6, 8, 12, 0.4);
+  color: rgba(238, 242, 248, 0.86); font: 600 11px/1 inherit; letter-spacing: 0.18em; touch-action: none;
+  backdrop-filter: blur(6px);
+}
+.tbtn.down { background: rgba(255, 255, 255, 0.18); border-color: rgba(255,255,255,0.7); transform: scale(0.97); }
+.tbtn.gas { grid-column: 2; grid-row: 1 / span 2; border-color: rgba(255,255,255,0.4); font-size: 12px; }
+.tbtn.gas.down { background: rgba(255, 176, 32, 0.28); border-color: var(--amber); }
+#brake { grid-column: 1; grid-row: 2; }
+#hand { grid-column: 1; grid-row: 1; }
+#tiltbtn, #carbtn, #swapbtn { position: fixed; right: calc(14px + env(safe-area-inset-right)); width: 84px; height: 34px; }
+#swapbtn { bottom: calc(176px + env(safe-area-inset-bottom)); opacity: 0.45; }
+#carbtn { bottom: calc(218px + env(safe-area-inset-bottom)); opacity: 0.8; }
+#tiltbtn { bottom: calc(260px + env(safe-area-inset-bottom)); opacity: 0.7; }
+body.tilting #tiltbtn { opacity: 1; border-color: var(--amber); color: var(--amber); }
+#carbtn.ready { opacity: 1; border-color: var(--amber); color: var(--amber); }
+#carhint { margin-top: 4px; color: var(--amber); }
+#swapbtn.ready { opacity: 1; border-color: var(--amber); color: var(--amber); animation: pulse 0.8s infinite alternate; }
+/* Tilt steering: no pad; brake and drift move under the left thumb, gas stays under the right. */
+body.tilting:not(.steering) #stick { display: none; }
+body.tilting #brake { position: fixed; left: calc(16px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 96px; height: 80px; }
+body.tilting #hand { position: fixed; left: calc(122px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 70px; height: 52px; }
+body.tilting #pedals { grid-template-columns: 96px; grid-template-rows: 132px; }
+body.tilting .tbtn.gas { grid-column: 1; grid-row: 1; }
+/* Auto-gas on phones: no gas pedal, the brake takes its place under the right thumb. */
+body.autogas #gas { display: none; }
+body.autogas #brake { grid-column: 2; grid-row: 1 / span 2; }
+body.autogas #hand { grid-column: 1; grid-row: 2; }
+body.autogas.tilting #brake { position: static; width: auto; height: auto; grid-column: 1; grid-row: 1; }
+body.autogas.tilting #hand { left: calc(16px + env(safe-area-inset-left)); width: 96px; height: 80px; }
+/* On foot: no pedals. Drag the right half to walk, anywhere else to look. */
+body.onfoot #gas, body.onfoot #brake, body.onfoot #hand, body.onfoot #tiltbtn, body.onfoot #swapbtn { display: none; }
+body.onfoot #carbtn { width: 96px; height: 44px; font-size: 12px; }
+body.touch.onfoot #stick { width: 124px; height: 124px; border-radius: 50%; display: none; }
+body.touch.onfoot.walking #stick { display: flex; }
+body.onfoot #stick .hint { display: none; }
+/* Until the first walk, a faint ring on the right says where to walk. */
+body.touch.onfoot:not(.walked) #stick { display: flex; left: auto; right: calc(120px + env(safe-area-inset-right)); top: auto; bottom: calc(40px + env(safe-area-inset-bottom)); transform: none; opacity: 0.6; }
+body.touch.onfoot:not(.walked) #stick .hint { display: block; bottom: -18px; }
+.iconbtn { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: 40px; height: 40px; border-radius: 50%; background: var(--panel); color: var(--ink); border: 1px solid rgba(255,255,255,0.12); font-size: 18px; }
+
+/* Phones: compact HUD so the road stays visible. */
+@media (max-width: 760px), (max-height: 520px) {
+  .panel { padding: 6px 10px; border-radius: 8px; }
+  #hud-top-left { top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); min-width: 0; }
+  #hud-top-left .row { font-size: 12px; margin-top: 2px; }
+  #hud-top-left .label { width: 40px; font-size: 10px; }
+  .bar { width: 64px; height: 6px; }
+  #hud-top-right { top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); min-width: 0; }
+  #heat { font-size: 18px; letter-spacing: 1px; }
+  #status { font-size: 10px; }
+  #swap { display: none !important; }
+  /* Bottom left on phones, clear of the pedals and the top panels (V asked, Dec 23). */
+  #minimap { width: 124px; height: 124px; top: auto; bottom: calc(16px + env(safe-area-inset-bottom)); left: calc(10px + env(safe-area-inset-left)); right: auto; opacity: 0.95; }
+  body.touch:not(.steered) #stick { left: calc(10px + env(safe-area-inset-left)); bottom: calc(158px + env(safe-area-inset-bottom)); }
+  body.tilting #minimap { bottom: calc(112px + env(safe-area-inset-bottom)); }
+  #hud-top-left .money { display: none; }
+  #radio { left: calc(8px + env(safe-area-inset-left)); top: calc(84px + env(safe-area-inset-top)); bottom: auto; width: min(60vw, 360px); padding: 4px 8px; pointer-events: none; background: rgba(8,12,22,0.5); }
+  .radio-head { display: none; }
+  .radio-line { font-size: 11px; padding: 1px 0; }
+  .radio-line:not(:first-child) { display: none; }
+  #toast { top: auto; bottom: calc(210px + env(safe-area-inset-bottom)); font-size: 13px; padding: 6px 12px; }
+  .card { padding: 16px; max-height: 92vh; overflow: auto; }
+  .card h1 { font-size: 26px; }
+  .hero { width: 120px; margin: -4px -4px 4px 8px; }
+  .hero-row { display: none; }
+  .end-car { width: 110px; }
+  .card p { font-size: 13px; margin: 8px 0; }
+  #jobs { grid-template-columns: 1fr; gap: 8px; margin: 10px 0; }
+  .job { padding: 10px 12px; }
+  .job-pay { font-size: 18px; margin: 2px 0; }
+  #soundbtn { top: auto; bottom: calc(24px + env(safe-area-inset-bottom)); left: calc(144px + env(safe-area-inset-left)); transform: none; width: 34px; height: 34px; font-size: 15px; }
+  body.tilting #soundbtn { bottom: calc(112px + env(safe-area-inset-bottom)); }
+  body.touch.onfoot:not(.walked) #stick { left: auto; right: calc(100px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); }
+  body.onfoot #minimap { bottom: calc(16px + env(safe-area-inset-bottom)); }
+  body.onfoot #soundbtn { bottom: calc(24px + env(safe-area-inset-bottom)); }
+}
+/* Short landscape phones: jobs side by side again. */
+@media (max-height: 520px) and (min-width: 600px) {
+  #jobs { grid-template-columns: repeat(3, 1fr); }
+  #minimap { width: 110px; height: 110px; left: calc(10px + env(safe-area-inset-left)); right: auto; top: auto; bottom: calc(12px + env(safe-area-inset-bottom)); }
+  body.touch:not(.steered) #stick { left: calc(132px + env(safe-area-inset-left)); bottom: calc(26px + env(safe-area-inset-bottom)); }
+  #soundbtn { left: calc(132px + env(safe-area-inset-left)); bottom: calc(104px + env(safe-area-inset-bottom)); }
+  body.tilting #minimap { bottom: calc(108px + env(safe-area-inset-bottom)); }
+  #radio { left: 50%; transform: translateX(-50%); top: calc(8px + env(safe-area-inset-top)); width: min(42vw, 380px); }
+  #toast { bottom: auto; top: 30%; }
+  #swapbtn { bottom: calc(150px + env(safe-area-inset-bottom)); }
+  #pedals { grid-template-rows: 48px 72px; }
+}

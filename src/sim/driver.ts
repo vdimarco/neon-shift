@@ -1,5 +1,6 @@
+import { gridToWorldVec } from "../core/warp";
 import { City, roadPath } from "../city/city";
-import { Vec2, angleTo, clamp, dist, wrapAngle } from "../core/math";
+import { Vec2, clamp, dist, wrapAngle } from "../core/math";
 import { CarInput, CarState, forwardSpeed } from "./car";
 
 /**
@@ -57,7 +58,9 @@ export class Driver {
       this.reverseFor = 1.0;
       this.stuckFor = 0;
     }
-    const want = wrapAngle(angleTo(car.pos, target) - car.heading);
+    // The target is on the grid; steer by its direction in the bent world.
+    const d = gridToWorldVec(car.pos, { x: target.x - car.pos.x, z: target.z - car.pos.z });
+    const want = wrapAngle(Math.atan2(d.z, d.x) - car.heading);
     if (this.reverseFor > 0) {
       this.reverseFor -= dt;
       return { throttle: -1, steer: -Math.sign(want), handbrake: false };

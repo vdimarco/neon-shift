@@ -40,13 +40,18 @@ The campaign is 10 nights in one city. Each night the dispatcher unlocks a new
 tactic (search sweeps on night 2, roadblocks on night 3, the helicopter on
 night 5), and it remembers where you slipped away on earlier nights.
 
+The city is busy. Ordinary drivers keep to their lane, brake for you and turn
+at random. Hit one while the police have lost you, and the driver calls it in:
+the police learn where you are. People on the sidewalks step back from a fast
+car.
+
 ## Code
 
 | Folder | What it holds |
 | --- | --- |
 | `src/city` | Seeded city generator, road graph and street names |
 | `src/sim` | Car handling, the game rules, police AI and the dispatchers |
-| `src/render` | three.js scene: buildings, lights, snow, cars, camera |
+| `src/render` | three.js scene: buildings, shop fronts, neon signs, people, steam, snow, cars, camera, glow |
 | `src/ui` | HUD, minimap and menus |
 | `server` | The AI dispatcher: request checks, prompt, model call and spending cap |
 | `api` | Serverless entry that serves the AI dispatcher at `/api/dispatch` |
@@ -54,6 +59,26 @@ night 5), and it remembers where you slipped away on earlier nights.
 
 The game rules in `src/sim` never touch the renderer, so the tests run them
 headless. `npm test` runs everything.
+
+### Art
+
+`public/art` holds AI-made pictures, shrunk for phones (under 500 KB in all).
+`useArt` in `src/render/textures.ts` draws each one over a painted texture
+once it loads, so the city shows at once and keeps its painted look if a
+picture fails. Bright warm parts of the wall and shop pictures become the glow
+map, so lit windows light up at night. The car pictures show on the start and
+end screens.
+
+### Models
+
+`public/models` holds AI-made 3D models: 4 cars, 6 buildings and 6 street
+props, shrunk for phones with glTF Transform (WebP textures, quantized
+meshes, 4.2 MB in all). `src/render/cars.ts` swaps each car's built body for
+its model once it loads. `src/render/models.ts` fits a building model to
+every lot, facing the nearer street, and draws each kind as one instanced
+mesh; it only replaces the code-built city when every district has a model.
+Street props go along the curbs and alleys. Without the files the code-built
+city and cars stay.
 
 ### The dispatcher
 
@@ -84,7 +109,9 @@ Settings (environment variables):
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | none | Key for the Claude API. Keep it on the server only. |
+| `GEMINI_API_KEY` | none | Key for the Gemini API. When set, the dispatcher uses Gemini (`DISPATCH_MODEL`, default `gemini-3.8-flash`) and the radio voice is read by Gemini's speech model (`VOICE_MODEL`, default `gemini-3.8-flash-tts`). Keep it on the server only. |
+| `ANTHROPIC_API_KEY` | none | Key for the Claude API, used by the dispatcher when no Gemini key is set. Keep it on the server only. |
+| `VOICE_DAILY_CALLS` | 3000 | Radio lines read per day, all players together. Past it, the game uses the browser's own speech. |
 | `DISPATCH_MODEL` | `claude-opus-5-5` | Model for the dispatcher |
 | `DISPATCH_DAILY_CALLS` | `2000` | Model calls allowed per day, all players together |
 | `DISPATCH_MIN_GAP_MS` | `2000` | Least time between calls from one address |
@@ -112,6 +139,8 @@ This list grows as the build goes on.
 | --- | --- |
 | Claude (Anthropic) | Wrote the design doc, the code and the tests with the developer |
 | Claude API (`claude-opus-5-5`) | Runs the police dispatcher during play: picks each police move and writes the radio line |
+| Higgsfield image generation (`gpt_image_2_6`) | Made the building, shop front and road textures and the four car pictures in `public/art` |
+| Higgsfield image-to-3D (`meshy_v7_image_to_3d`) | Turned AI-made reference pictures into the 3D cars, buildings and street props in `public/models` |
 | Browser speech synthesis | Reads the police radio lines out loud (built into the browser) |
 
 ## Reused work

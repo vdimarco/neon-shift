@@ -1013,14 +1013,15 @@ export class Renderer {
     let target: THREE.Vector3;
     if (this.view === "chase") {
       // Follow the way the car points; when it moves fast, lean towards where it goes.
-      let yaw = p.heading;
-      if (speed > 4) {
+      // On foot the player turns the view themselves, so the camera keeps their yaw.
+      let yaw = game.onFoot ? game.lookYaw : p.heading;
+      if (!game.onFoot && speed > 4) {
         const vy = Math.atan2(p.vel.z, p.vel.x);
         const d = Math.atan2(Math.sin(vy - yaw), Math.cos(vy - yaw));
         if (Math.abs(d) < Math.PI / 2) yaw += d * 0.5;
       }
       const dy = Math.atan2(Math.sin(yaw - this.camYaw), Math.cos(yaw - this.camYaw));
-      this.camYaw += dy * (1 - Math.exp(-dt * 3));
+      this.camYaw += dy * (1 - Math.exp(-dt * (game.onFoot ? 18 : 3)));
       const cx = Math.cos(this.camYaw);
       const cz = Math.sin(this.camYaw);
       // On foot the camera comes in close behind the person's shoulder.
@@ -1039,13 +1040,14 @@ export class Renderer {
       desired = new THREE.Vector3(target.x, height, target.z + height * 0.95);
     }
     if (this.camPos.lengthSq() === 0 || this.snapCam) {
-      this.camYaw = p.heading;
+      this.camYaw = game.onFoot ? game.lookYaw : p.heading;
       this.camPos.copy(desired);
       this.camTarget.copy(target);
       this.snapCam = false;
     }
-    this.camPos.lerp(desired, this.view === "chase" ? 1 - Math.exp(-dt * 6) : k);
-    this.camTarget.lerp(target, this.view === "chase" ? 1 - Math.exp(-dt * 8) : k);
+    const tight = game.onFoot ? 2.4 : 1;
+    this.camPos.lerp(desired, this.view === "chase" ? 1 - Math.exp(-dt * 6 * tight) : k);
+    this.camTarget.lerp(target, this.view === "chase" ? 1 - Math.exp(-dt * 8 * tight) : k);
     this.camera.position.copy(this.camPos);
     if (this.shake > 0) {
       const a = this.shake * this.shake;

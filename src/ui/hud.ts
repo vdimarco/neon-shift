@@ -168,7 +168,9 @@ export class Hud {
       : game.phase !== "robbing" && len2(game.player.vel) <= EXIT_SPEED
         ? "F: get out"
         : "";
-    $("carhint").textContent = hint;
+    // Phones have no F key: say what the thumbs do instead.
+    const touch = document.body.classList.contains("touch");
+    $("carhint").textContent = touch ? (game.onFoot ? (near ? "Tap GET IN" : "Right side: walk · drag: look") : "") : hint;
     const btn = $("carbtn");
     btn.textContent = game.onFoot ? (near?.traffic ? "TAKE" : "GET IN") : "EXIT";
     btn.classList.toggle("ready", game.onFoot && !!near);

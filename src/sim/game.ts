@@ -77,6 +77,10 @@ export interface PlayerInput extends CarInput {
   assist?: boolean;
   /** Touch play: the car drives forward by itself when no pedal is held. */
   autoGas?: boolean;
+  /** On foot: turn the view by this many radians this step (positive turns right). */
+  look?: number;
+  /** On foot: a thumb stick relative to the view, x right and y forward, each -1..1. */
+  walk?: { x: number; y: number };
 }
 
 /** Tyre grip for touch play, so the car slides less under a thumb. */
@@ -141,13 +145,31 @@ export const ENTER_RANGE = 5;
 export const EXIT_SPEED = 9;
 
 /** Walk one step: turn on the spot, move along the nose, stop at walls. */
-export function stepFoot(body: CarState, input: CarInput, dt: number, city: City, extra: readonly Rect[]): void {
-  body.heading += clamp(input.steer, -1, 1) * 3.4 * dt;
-  const want = input.throttle > 0 ? (input.handbrake ? SPRINT_SPEED : WALK_SPEED) * input.throttle : input.throttle < 0 ? -1.8 : 0;
-  const f = { x: Math.cos(body.heading), z: Math.sin(body.heading) };
-  const cur = body.vel.x * f.x + body.vel.z * f.z;
-  const v = cur + clamp(want - cur, -20 * dt, 14 * dt);
-  body.vel = { x: f.x * v, z: f.z * v };
+/**
+ * Walk relative to the view: the stick's direction, turned by the view's yaw, is
+ * where the person goes, and the body turns to face it.
+ */
+export function stepWalk(
+  body: CarState,
+  view: number,
+  walk: { x: number; y: number },
+  sprint: boolean,
+  dt: number,
+  city: City,
+  extra: readonly Rect[],
+): void {
+  const mag = Math.min(1, Math.hypot(walk.x, walk.y));
+  let want = { x: 0, z: 0 };
+  if (mag > 0.08) {
+    // Heading grows clockwise on screen, so the stick's right (+x) adds to the angle.
+    const dir = view + Math.atan2(walk.x, walk.y);
+    const turn = Math.atan2(Math.sin(dir - body.heading), Math.cos(dir - body.heading));
+    body.heading += clamp(turn, -12 * dt, 12 * dt);
+    const speed = sprint ? SPRINT_SPEED : WALK_SPEED * Math.min(1, mag * 1.25);
+    want = { x: Math.cos(dir) * speed, z: Math.sin(dir) * speed };
+  }
+  const k = Math.min(1, dt * 12);
+  body.vel = { x: body.vel.x + (want.x - body.vel.x) * k, z: body.vel.z + (want.z - body.vel.z) * k };
   moveBy(body, dt);
   const before = body.damage;
   collideWorld(body, PERSON_RADIUS, city, extra);
@@ -183,6 +205,8 @@ export class Game {
   vehicle: CarState;
   ride: { look: RideLook; color?: number } = { look: "player" };
   onFoot = false;
+  /** On foot: which way the view looks. The camera follows it, and walking goes relative to it. */
+  lookYaw = 0;
   /** Empty cars in the street, the one the player left among them. */
   parked: ParkedCar[] = [];
   private nextParkedId = 1;
@@ -285,7 +309,11 @@ export class Game {
 
     if (input.exit) this.toggleCar();
     if (this.onFoot) {
-      stepFoot(this.player, input, dt, this.city, this.obstacles());
+      this.lookYaw += input.look ?? 0;
+      // Keys and pads without a second stick: left and right turn the view, forward and back walk.
+      const walk = input.walk ?? { x: 0, y: input.throttle };
+      if (!input.walk) this.lookYaw += clamp(input.steer, -1, 1) * 2.6 * dt;
+      stepWalk(this.player, this.lookYaw, walk, input.handbrake, dt, this.city, this.obstacles());
     } else {
       const help = input.assist && !input.handbrake;
       let drive = help ? { ...input, steer: assistSteer(this.city, this.player, input.steer) } : input;
@@ -935,6 +963,7 @@ export class Game {
       body.damage = 0;
       this.player = body;
       this.onFoot = true;
+      this.lookYaw = c.heading;
       return;
     }
     const near = this.nearestCar();

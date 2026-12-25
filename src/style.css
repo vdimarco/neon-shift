@@ -108,6 +108,21 @@ body.tilting #brake { position: fixed; left: calc(16px + env(safe-area-inset-lef
 body.tilting #hand { position: fixed; left: calc(122px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 70px; height: 52px; }
 body.tilting #pedals { grid-template-columns: 96px; grid-template-rows: 132px; }
 body.tilting .tbtn.gas { grid-column: 1; grid-row: 1; }
+/* Auto-gas on phones: no gas pedal, the brake takes its place under the right thumb. */
+body.autogas #gas { display: none; }
+body.autogas #brake { grid-column: 2; grid-row: 1 / span 2; }
+body.autogas #hand { grid-column: 1; grid-row: 2; }
+body.autogas.tilting #brake { position: static; width: auto; height: auto; grid-column: 1; grid-row: 1; }
+body.autogas.tilting #hand { left: calc(16px + env(safe-area-inset-left)); width: 96px; height: 80px; }
+/* On foot: no pedals. Drag the right half to walk, anywhere else to look. */
+body.onfoot #gas, body.onfoot #brake, body.onfoot #hand, body.onfoot #tiltbtn, body.onfoot #swapbtn { display: none; }
+body.onfoot #carbtn { width: 96px; height: 44px; font-size: 12px; }
+body.touch.onfoot #stick { width: 124px; height: 124px; border-radius: 50%; display: none; }
+body.touch.onfoot.walking #stick { display: flex; }
+body.onfoot #stick .hint { display: none; }
+/* Until the first walk, a faint ring on the right says where to walk. */
+body.touch.onfoot:not(.walked) #stick { display: flex; left: auto; right: calc(120px + env(safe-area-inset-right)); top: auto; bottom: calc(40px + env(safe-area-inset-bottom)); transform: none; opacity: 0.6; }
+body.touch.onfoot:not(.walked) #stick .hint { display: block; bottom: -18px; }
 .iconbtn { position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: 40px; height: 40px; border-radius: 50%; background: var(--panel); color: var(--ink); border: 1px solid rgba(255,255,255,0.12); font-size: 18px; }
 
 /* Phones: compact HUD so the road stays visible. */
@@ -142,6 +157,9 @@ body.tilting .tbtn.gas { grid-column: 1; grid-row: 1; }
   .job-pay { font-size: 18px; margin: 2px 0; }
   #soundbtn { top: auto; bottom: calc(24px + env(safe-area-inset-bottom)); left: calc(144px + env(safe-area-inset-left)); transform: none; width: 34px; height: 34px; font-size: 15px; }
   body.tilting #soundbtn { bottom: calc(112px + env(safe-area-inset-bottom)); }
+  body.touch.onfoot:not(.walked) #stick { left: auto; right: calc(100px + env(safe-area-inset-right)); bottom: calc(40px + env(safe-area-inset-bottom)); }
+  body.onfoot #minimap { bottom: calc(16px + env(safe-area-inset-bottom)); }
+  body.onfoot #soundbtn { bottom: calc(24px + env(safe-area-inset-bottom)); }
 }
 /* Short landscape phones: jobs side by side again. */
 @media (max-height: 520px) and (min-width: 600px) {

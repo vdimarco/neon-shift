@@ -152,6 +152,7 @@ function frame(now: number) {
   if (hitStop > 0) hitStop -= dt;
   acc += hitStop > 0 ? dt * 0.12 : dt;
   while (acc >= STEP) {
+    input.onFoot = game.onFoot;
     game.step(STEP, input.read());
     acc -= STEP;
   }

@@ -13,7 +13,8 @@ import {
 import { Rect, Vec2, angleTo, clamp, dist, len } from "../core/math";
 import { Rng } from "../core/rng";
 import { gridHeading, worldHeading } from "../core/warp";
-import { CarInput, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, openDoor, skyWalls, stepCar } from "./car";
+import { type BonusId, type Grade, type RunStats, type Upgrades, armourFactor, bonusCash, bonusFor, gradeRun, metBonus, scannerFactor, upgradedSpec } from "./progress";
+import { CarInput, CarSpec, CarState, NO_INPUT, PLAYER_CAR, POLICE_CAR, collide, collideWorld, forwardSpeed, moveBy, newCar, openDoor, skyWalls, stepCar } from "./car";
 import {
   DispatchDecision,
   DispatchMove,
@@ -83,8 +84,6 @@ export interface PlayerInput extends CarInput {
   walk?: { x: number; y: number };
 }
 
-/** Tyre grip for touch play, so the car slides less under a thumb. */
-const ASSIST_SPEC = { ...PLAYER_CAR, grip: PLAYER_CAR.grip * 1.35 };
 
 /**
  * Steering help for touch play. When the thumb is near the middle and the car
@@ -182,7 +181,11 @@ export interface Campaign {
   bank: number;
   /** Escape intersections from earlier nights, "i,j" to count. */
   habits: Record<string, number>;
-  log: Array<{ night: number; job: string; outcome: Phase; take: number }>;
+  /** Which part of town the habits were learned in; they reset in a new one. */
+  habitsStage?: string;
+  /** Garage upgrades bought with the bank. */
+  upgrades?: Upgrades;
+  log: Array<{ night: number; job: string; outcome: Phase; take: number; grade?: Grade; bonus?: boolean; time?: number }>;
 }
 
 export const newCampaign = (): Campaign => ({ night: 1, bank: 0, habits: {}, log: [] });
@@ -224,6 +227,22 @@ export class Game {
   witnessFor = 0;
   swapsLeft = 1;
   swapped = false;
+  /** The player's car with garage upgrades on it. */
+  readonly spec: CarSpec;
+  private readonly assistSpec: CarSpec;
+  /** The car the night started in, for the bonus goal that keeps it. */
+  private firstCar: CarState;
+  /** Tonight's numbers, for the bonus goal and the grade. */
+  alarmAt = -1;
+  maxHeat = 0;
+  crashes = 0;
+  private crashCooldown = 0;
+  private lastDamage = 0;
+  private lastVehicle: CarState | null = null;
+  /** Roadblocks the police put on the player's usual escape routes tonight, by street names. */
+  habitBlocks: string[] = [];
+  /** The result of the night, once it is over. */
+  result: { grade: Grade | null; bonus: boolean; bonusCash: number; time: number } | null = null;
   escapeNode: string | null = null;
 
   units: PoliceUnit[] = [];
@@ -258,6 +277,11 @@ export class Game {
     // Point along the street as the city bend draws it.
     this.player = newCar(city.spawn, worldHeading(city.spawn, { x: 0, z: 1 }));
     this.vehicle = this.player;
+    this.firstCar = this.player;
+    const ups = campaign.upgrades;
+    this.spec = upgradedSpec(PLAYER_CAR, ups);
+    this.assistSpec = { ...this.spec, grip: this.spec.grip * 1.35 };
+    this.swapsLeft = 1 + (ups?.swap ?? 0);
     this.traffic = new Traffic(city, city.seed * 7 + campaign.night * 13, TRAFFIC_COUNT, city.spawn);
   }
 
@@ -307,6 +331,12 @@ export class Game {
     this.time += dt;
     this.bumpCooldown = Math.max(0, this.bumpCooldown - dt);
 
+    const evStart = this.events.length;
+    this.crashCooldown = Math.max(0, this.crashCooldown - dt);
+    if (this.lastVehicle !== this.vehicle) {
+      this.lastVehicle = this.vehicle;
+      this.lastDamage = this.vehicle.damage;
+    }
     if (input.exit) this.toggleCar();
     if (this.onFoot) {
       this.lookYaw += input.look ?? 0;
@@ -318,7 +348,7 @@ export class Game {
       const help = input.assist && !input.handbrake;
       let drive = help ? { ...input, steer: assistSteer(this.city, this.player, input.steer) } : input;
       if (input.autoGas && input.throttle === 0) drive = { ...drive, throttle: this.autoThrottle() };
-      const res = stepCar(this.player, drive, help ? ASSIST_SPEC : PLAYER_CAR, dt, this.city, this.obstacles());
+      const res = stepCar(this.player, drive, help ? this.assistSpec : this.spec, dt, this.city, this.obstacles());
       if (res.impact > 7) this.events.push({ type: "crash", speed: res.impact });
     }
     for (const p of this.parked) stepCar(p.car, { throttle: 0, steer: 0, handbrake: true }, PLAYER_CAR, dt, this.city, this.obstacles());
@@ -346,6 +376,19 @@ export class Game {
     );
     this.carCollisions();
     this.streetCollisions();
+
+    // Armour soaks up part of each knock the car takes.
+    const v = this.vehicle;
+    if (v === this.lastVehicle && v.damage > this.lastDamage) v.damage = this.lastDamage + (v.damage - this.lastDamage) * armourFactor(this.campaign.upgrades);
+    this.lastDamage = v.damage;
+    for (let k = evStart; k < this.events.length; k++) {
+      const e = this.events[k];
+      if (e.type === "crash" && e.speed >= 7 && this.crashCooldown === 0) {
+        this.crashes += 1;
+        this.crashCooldown = 1;
+      }
+    }
+    this.maxHeat = Math.max(this.maxHeat, this.heat);
 
     if (this.player.damage >= 100 && !this.over) this.end("wrecked");
   }
@@ -431,6 +474,7 @@ export class Game {
       this.unseenFor = 0;
       this.budget = 4 + this.heat * 2;
       this.setPhase("escape");
+      this.alarmAt = this.time;
       this.events.push({ type: "heat", level: this.heat });
       this.say(`Alarm tripped. You have $${this.take}. Lose the police and reach a safehouse.`);
       this.radio(`All units, alarm at the ${this.job.name.toLowerCase()}. Suspect vehicle leaving now.`, "dispatch");
@@ -468,7 +512,7 @@ export class Game {
     } else if (this.heat > 0) {
       this.unseenFor += dt;
       this.spottedFor = Math.max(0, this.spottedFor - dt);
-      if (this.unseenFor > 5 + this.heat * 2) {
+      if (this.unseenFor > (5 + this.heat * 2) * scannerFactor(this.campaign.upgrades)) {
         this.unseenFor = 0;
         this.heat -= 1;
         this.events.push({ type: "heat", level: this.heat });
@@ -568,20 +612,53 @@ export class Game {
   }
 
   private end(outcome: "safe" | "busted" | "wrecked") {
-    // A clean getaway keeps the whole take. A crash or an arrest loses half.
-    const kept = outcome === "safe" ? this.take : Math.floor(this.take / 2 / 50) * 50;
+    // A clean getaway keeps the whole take. A crash or an arrest keeps a quarter.
+    let kept = outcome === "safe" ? this.take : Math.floor(this.take / 4 / 50) * 50;
+    const stats = this.runStats();
+    const bonusId = this.bonusGoal();
+    const bonus = outcome === "safe" && !!bonusId && metBonus(bonusId, stats);
+    const extra = bonus && this.job ? bonusCash(this.job) : 0;
+    kept += extra;
+    const grade = outcome === "safe" ? gradeRun(stats, bonus) : null;
+    this.result = { grade, bonus, bonusCash: extra, time: stats.escapeTime };
     this.campaign.bank += kept;
     if (this.escapeNode && outcome === "safe") {
       this.campaign.habits[this.escapeNode] = (this.campaign.habits[this.escapeNode] ?? 0) + 1;
     }
-    this.campaign.log.push({ night: this.night, job: this.job?.name ?? "", outcome, take: kept });
+    this.campaign.log.push({ night: this.night, job: this.job?.name ?? "", outcome, take: kept, grade: grade ?? undefined, bonus, time: Math.round(stats.escapeTime) });
     this.setPhase(outcome);
     if (outcome === "safe") this.say(`Clean getaway. You banked $${kept}.`);
     if (outcome === "busted") {
-      this.say(`Busted. You stashed half before they cuffed you: $${kept} saved.`);
+      this.say(`Busted. You stashed a quarter before they cuffed you: $${kept} saved.`);
       this.radio("Suspect in custody. Good work, everyone.", "dispatch");
     }
     if (outcome === "wrecked") this.say(`The car is wrecked. You got away on foot with $${kept}.`);
+  }
+
+  /** Tonight's bonus goal, from the job picked. */
+  bonusGoal(): BonusId | null {
+    return this.job ? bonusFor(this.job) : null;
+  }
+
+  runStats(): RunStats {
+    return {
+      escapeTime: this.alarmAt >= 0 ? this.time - this.alarmAt : 0,
+      maxHeat: this.maxHeat,
+      crashes: this.crashes,
+      damage: this.vehicle.damage,
+      sameCar: this.vehicle === this.firstCar && !this.swapped,
+    };
+  }
+
+  /** The player's usual escape routes, by street names, most used first. */
+  knownRoutes(max = 2): string[] {
+    return Object.entries(this.campaign.habits)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, max)
+      .map(([k]) => {
+        const [i, j] = k.split(",").map(Number);
+        return crossStreets(this.city, nodePos(this.city, { i, j }));
+      });
   }
 
   // ---- Dispatcher -------------------------------------------------------
@@ -681,6 +758,12 @@ export class Game {
         if (dist(c, this.player.pos) < 25) return false;
         const h = this.city.roadWidth / 2 - 0.5;
         this.roadblocks.push({ node: m.node, rect: { minX: c.x - h, maxX: c.x + h, minZ: c.z - h, maxZ: c.z + h }, expires: this.time + 45 });
+        // A block on a route the player used before: tell them the police remembered.
+        if ((this.campaign.habits[key] ?? 0) > 0) {
+          const where = crossStreets(this.city, c);
+          if (!this.habitBlocks.includes(where)) this.habitBlocks.push(where);
+          this.say(`Roadblock at ${where}. They remember you got away there.`);
+        }
         return true;
       }
       case "heli": {

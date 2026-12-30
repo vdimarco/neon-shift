@@ -22,7 +22,8 @@
     <div id="hud-top-right" class="panel">
       <div id="heat"></div>
       <div id="status"></div>
-      <div id="swap" class="small">E in an alley: swap cars (once a night)</div>
+      <div id="goal" class="small"></div>
+      <div id="swap" class="small">E in an alley: swap cars</div>
       <div id="carhint" class="small"></div>
     </div>
 
@@ -62,8 +63,14 @@
         <div class="sub"><span id="brief-night"></span> · <span id="brief-bank"></span></div>
         <p>Pick a job. Do it, trip the alarm, lose the police and reach a safehouse. The dispatcher learns how you run.</p>
         <p class="small map-key">On the map, the amber star is the job and the green garages are safehouses. The line shows the way, and an arrow on the edge points to places off the map.</p>
+        <p id="brief-memory" class="memory"></p>
         <div id="jobs"></div>
         <div class="small keys-hint">Press 1, 2 or 3, or click a job.</div>
+        <div id="garage">
+          <div class="garage-head">Garage · spend your bank</div>
+          <div id="garage-list"></div>
+        </div>
+        <a id="daily-link" class="small daily-link" href="?daily=1">Play today's daily city: the same city for everyone</a>
       </div>
     </div>
 
@@ -72,7 +79,12 @@
         <img id="end-car" class="end-car" src="./art/car-player.webp" alt="" aria-hidden="true" />
         <h1 id="end-title"></h1>
         <p id="end-body"></p>
-        <button id="end-next" class="primary">Next night</button>
+        <div id="end-more"></div>
+        <div class="end-buttons">
+          <button id="end-next" class="primary">Next night</button>
+          <button id="end-retry" class="secondary">Try again</button>
+          <button id="end-share" class="secondary">Share score</button>
+        </div>
       </div>
     </div>
 

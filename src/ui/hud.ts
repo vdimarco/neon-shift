@@ -1,6 +1,7 @@
 import { stageForNight } from "../city/stages";
 import { gridHeading, toWorld } from "../core/warp";
-import { City, crossStreets, roadPath, windowOrigin } from "../city/city";
+import { City, crossStreets, nodePos, roadPath, windowOrigin } from "../city/city";
+import { BONUSES, type Best, UPGRADES, type UpgradeId, bonusCash, bonusFor, level, metBonus, nextPrice } from "../sim/progress";
 import { dist, len as len2 } from "../core/math";
 import { EXIT_SPEED, Game, NIGHTS } from "../sim/game";
 
@@ -12,6 +13,8 @@ export class Hud {
   private miniBase: HTMLCanvasElement;
   private toastTimer = 0;
   private city: City;
+  /** True on the daily city, which is not part of the campaign. */
+  daily = false;
 
   /** A new stage: map the new part of town. */
   setCity(city: City) {
@@ -127,7 +130,7 @@ export class Hud {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) $("toast").classList.remove("show");
     }
-    $("night").textContent = `Night ${game.night} of ${NIGHTS}`;
+    $("night").textContent = this.daily ? "Daily city" : `Night ${game.night} of ${NIGHTS}`;
     $("bank").textContent = `$${game.campaign.bank.toLocaleString()}`;
     $("take").textContent = game.take ? `$${game.take.toLocaleString()}` : "–";
     $("speed").textContent = `${game.speedKmh()} km/h`;
@@ -152,6 +155,17 @@ export class Hud {
       status.textContent = "DRIVE TO THE JOB";
       status.className = "";
     } else status.textContent = "";
+
+    const goal = game.bonusGoal();
+    const goalEl = $("goal");
+    if (goal && game.job && !game.over) {
+      const s = game.runStats();
+      // "Quick" can only be judged once the alarm has gone; before that it is still on.
+      const lost = goal === "quick" ? game.alarmAt >= 0 && s.escapeTime > 45 : !metBonus(goal, s);
+      goalEl.textContent = `Bonus: ${BONUSES[goal].toLowerCase()} · +$${bonusCash(game.job).toLocaleString()}`;
+      goalEl.className = `small${lost ? " lost" : ""}`;
+      goalEl.style.display = "";
+    } else goalEl.style.display = "none";
 
     const canSwap = game.phase === "escape" && game.swapsLeft > 0;
     $("swap").style.display = canSwap ? "" : "none";
@@ -355,12 +369,28 @@ export class Hud {
     ctx.stroke();
   }
 
-  showBriefing(game: Game, onPick: (id: string) => void) {
+  showBriefing(game: Game, onPick: (id: string) => void, opts: { daily: string | null; onBuy: (id: UpgradeId) => void; best: Best }) {
     const el = $("briefing");
     el.classList.add("show");
     const stage = stageForNight(game.night);
-    $("brief-night").textContent = `Night ${game.night} of ${NIGHTS} · ${stage.name}`;
-    $("brief-bank").textContent = `Bank: $${game.campaign.bank.toLocaleString()}`;
+    const { daily, best } = opts;
+    el.classList.toggle("daily", !!daily);
+    if (daily) {
+      const d = new Date(`${daily}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+      $("brief-night").textContent = `Daily city · ${d} · ${stage.name}`;
+      const b = best.daily[daily];
+      $("brief-bank").textContent = b ? `Your best today: $${b.take.toLocaleString()}${b.grade ? `, grade ${b.grade}` : ""}` : "Same city for everyone today";
+    } else {
+      $("brief-night").textContent = `Night ${game.night} of ${NIGHTS} · ${stage.name}`;
+      const b = best.nights[String(game.night)];
+      $("brief-bank").textContent = `Bank: $${game.campaign.bank.toLocaleString()}${b ? ` · Best here: ${b.grade}` : ""}`;
+    }
+    // What the police remember about how you run.
+    const routes = game.knownRoutes();
+    $("brief-memory").textContent = routes.length
+      ? `The police remember you got away at ${routes.join(" and at ")}. Expect a roadblock there.`
+      : "The police learn your escape routes. Use the same one twice and they'll block it.";
+    this.showGarage(game, opts.onBuy, !!daily);
     const list = $("jobs");
     list.innerHTML = "";
     const keys = ["1", "2", "3"];
@@ -371,10 +401,38 @@ export class Hud {
       card.innerHTML = `<div class="job-key">${keys[i]}</div><div class="job-name">${j.name}</div>
         <div class="job-pay">$${j.payout.toLocaleString()}</div>
         <div class="job-risk">Risk ${"●".repeat(j.risk)}${"○".repeat(3 - j.risk)} · starts at ${j.risk} star${j.risk > 1 ? "s" : ""}</div>
-        <div class="job-dist">${km} km away · near ${this.nearStreet(j.pos.x, j.pos.z)}</div>`;
+        <div class="job-dist">${km} km away · near ${this.nearStreet(j.pos.x, j.pos.z)}</div>
+        <div class="job-bonus">Bonus: ${BONUSES[bonusFor(j)].toLowerCase()} · +$${bonusCash(j).toLocaleString()}</div>`;
       card.onclick = () => onPick(j.id);
       list.appendChild(card);
     });
+  }
+
+  /** Upgrades for sale between nights, paid from the bank. */
+  private showGarage(game: Game, onBuy: (id: UpgradeId) => void, daily: boolean) {
+    const box = $("garage");
+    box.style.display = daily ? "none" : "";
+    if (daily) return;
+    const list = $("garage-list");
+    list.innerHTML = "";
+    const ups = game.campaign.upgrades;
+    for (const u of UPGRADES) {
+      const lv = level(ups, u.id);
+      const price = nextPrice(ups, u.id);
+      const btn = document.createElement("button");
+      btn.className = "upgrade";
+      const max = u.prices.length;
+      const dots = max > 1 ? ` ${"●".repeat(lv)}${"○".repeat(max - lv)}` : lv ? " ●" : "";
+      btn.innerHTML = `<div class="up-name">${u.name}${dots}</div><div class="up-what">${u.what}</div>
+        <div class="up-price">${price === null ? "Fitted" : `$${price.toLocaleString()}`}</div>`;
+      btn.disabled = price === null || game.campaign.bank < price;
+      if (price !== null && game.campaign.bank < price) btn.classList.add("short");
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        onBuy(u.id);
+      };
+      list.appendChild(btn);
+    }
   }
 
   private nearStreet(x: number, z: number): string {
@@ -385,7 +443,8 @@ export class Hud {
     $("briefing").classList.remove("show");
   }
 
-  showEnd(game: Game, last: boolean) {
+  showEnd(game: Game, info: { last: boolean; daily: string | null; newBest: boolean; best: Best; bail: number }) {
+    const { last, daily } = info;
     const el = $("end");
     el.classList.add("show");
     const titles: Record<string, string> = { safe: "Clean getaway", busted: "Busted", wrecked: "Wrecked" };
@@ -396,9 +455,32 @@ export class Hud {
     car.className = `end-car ${game.phase}`;
     const entry = game.campaign.log[game.campaign.log.length - 1];
     $("end-body").textContent =
-      `${game.job?.name ?? ""}: you kept $${(entry?.take ?? 0).toLocaleString()}. Bank: $${game.campaign.bank.toLocaleString()}.` +
+      `${game.job?.name ?? ""}: you kept $${(entry?.take ?? 0).toLocaleString()}.` +
+      (daily ? "" : ` Bank: $${game.campaign.bank.toLocaleString()}.`) +
       (last ? ` That was the last night. Final score: $${game.campaign.bank.toLocaleString()}.` : "");
-    $("end-next").textContent = last ? "New campaign" : "Next night";
+    $("end-next").textContent = daily ? "Back to the campaign" : last ? "New campaign" : "Next night";
+
+    // Grade, bonus goal, and what the police learned.
+    const r = game.result;
+    const lines: string[] = [];
+    if (r?.grade) lines.push(`<span class="grade g${r.grade}">${r.grade}</span> getaway in ${Math.round(r.time)} seconds.`);
+    const goal = game.bonusGoal();
+    if (goal && game.phase === "safe") lines.push(r?.bonus ? `Bonus met: ${BONUSES[goal].toLowerCase()}, +$${r.bonusCash.toLocaleString()}.` : `Bonus missed: ${BONUSES[goal].toLowerCase()}.`);
+    if (game.habitBlocks.length) lines.push(`The police blocked ${game.habitBlocks.join(" and ")}, where you got away before.`);
+    if (game.phase === "safe" && game.escapeNode) {
+      const [i, j] = game.escapeNode.split(",").map(Number);
+      lines.push(`They'll watch ${crossStreets(this.city, nodePos(this.city, { i, j }))} from now on.`);
+    }
+    if (info.newBest) lines.push(`<b class="best">New best${daily ? " today" : last ? " run" : " on this night"}!</b>`);
+    else if (last && info.best.run) lines.push(`Best run so far: $${info.best.run.toLocaleString()}.`);
+    $("end-more").innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
+
+    // A lost night can be played again; the daily city can always be played again.
+    const retry = $("end-retry");
+    const canRetry = daily || game.phase !== "safe";
+    retry.style.display = canRetry ? "" : "none";
+    retry.textContent = daily ? "Play again" : info.bail ? `Try again · $${info.bail.toLocaleString()} bail` : "Try again";
+    $("end-share").style.display = daily ? "" : "none";
   }
 
   hideEnd() {

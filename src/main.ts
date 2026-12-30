@@ -7,6 +7,7 @@ import { Input } from "./input";
 import { Renderer } from "./render/scene";
 import { Campaign, Game, NIGHTS, advanceNight, newCampaign } from "./sim/game";
 import { RemoteDispatcher } from "./sim/remoteDispatcher";
+import { type Best, type UpgradeId, buy, dailyDate, dailySetup, emptyBest, recordDaily, recordNight, shareLine } from "./sim/progress";
 import { Hud } from "./ui/hud";
 import { setWarp } from "./core/warp";
 
@@ -14,8 +15,12 @@ import { setWarp } from "./core/warp";
 setWarp(new URLSearchParams(location.search).get("bend") === "0" ? 0 : 12);
 
 const SAVE_KEY = "night-shift-campaign-v1";
+const BEST_KEY = "night-shift-best-v1";
 const params = new URLSearchParams(location.search);
-const seed = Number(params.get("seed") ?? 2027) || 2027;
+// ?daily=1: today's daily city, the same for every player, apart from the campaign.
+const daily = params.get("daily") === "1" ? dailyDate() : null;
+const dailyRun = daily ? dailySetup(daily) : null;
+const seed = dailyRun ? dailyRun.seed : Number(params.get("seed") ?? 2027) || 2027;
 const dispatchUrl = (import.meta.env.VITE_DISPATCH_URL as string | undefined) ?? "";
 // The radio voice lives beside the dispatcher on the same server.
 const voiceUrl = (import.meta.env.VITE_VOICE_URL as string | undefined) ?? (dispatchUrl ? dispatchUrl.replace(/dispatch\/?$/, "voice") : "");
@@ -30,6 +35,8 @@ function loadCampaign(): Campaign {
   return newCampaign();
 }
 const saveCampaign = (c: Campaign) => {
+  // The daily city never touches the saved campaign.
+  if (daily) return;
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(c));
   } catch {
@@ -37,11 +44,30 @@ const saveCampaign = (c: Campaign) => {
   }
 };
 
-let campaign = loadCampaign();
+function loadBest(): Best {
+  try {
+    const raw = localStorage.getItem(BEST_KEY);
+    if (raw) return { ...emptyBest(), ...JSON.parse(raw) };
+  } catch {
+    /* no best scores yet */
+  }
+  return emptyBest();
+}
+const best = loadBest();
+const saveBest = () => {
+  try {
+    localStorage.setItem(BEST_KEY, JSON.stringify(best));
+  } catch {
+    /* scores last this visit only */
+  }
+};
+
+const dailyCampaign = (): Campaign => ({ ...newCampaign(), night: dailyRun!.night });
+let campaign = dailyRun ? dailyCampaign() : loadCampaign();
 // ?night=N starts at that night of the campaign (to try a later stage).
 {
   const n = Number(params.get("night"));
-  if (Number.isInteger(n) && n >= 1 && n <= NIGHTS) campaign = { ...campaign, night: n };
+  if (!daily && Number.isInteger(n) && n >= 1 && n <= NIGHTS) campaign = { ...campaign, night: n };
 }
 // Each stage of the campaign is its own part of town, with its own map.
 const cityFor = (st: Stage): City => generateCity(seed + st.seedOffset, st.city);
@@ -51,12 +77,17 @@ const canvas = document.getElementById("view") as HTMLCanvasElement;
 const mobile = matchMedia("(pointer: coarse)").matches || Math.min(window.innerWidth, window.innerHeight) < 600;
 const renderer = new Renderer(canvas, city, mobile);
 const hud = new Hud(city);
+hud.daily = !!daily;
 const input = new Input(window);
 const audio = new Audio();
 audio.voiceUrl = voiceUrl;
 void audio.loadClips();
 let game: Game;
 let endShown = false;
+/** The campaign as it stood before tonight, so a lost night can be tried again. */
+let before: Campaign = structuredClone(campaign);
+/** What a retry costs: bail money, up to $500. */
+const BAIL = 500;
 
 function newNight() {
   const st = stageForNight(campaign.night);
@@ -67,13 +98,66 @@ function newNight() {
     renderer.setCity(city);
     hud.setCity(city);
   }
+  // The police remember escape routes in one part of town; a new part starts fresh.
+  if (campaign.habitsStage !== st.id) {
+    if (campaign.habitsStage) campaign.habits = {};
+    campaign.habitsStage = st.id;
+  }
+  before = structuredClone(campaign);
   game = new Game(city, campaign, dispatchUrl ? new RemoteDispatcher(dispatchUrl) : undefined);
   endShown = false;
   hud.hideEnd();
   hud.clearRadio();
-  hud.showBriefing(game, pick);
+  showBriefing();
   if (fresh || campaign.night === st.from) hud.toast(`New area: ${st.name}. ${st.blurb}`);
   (window as unknown as { __nightShift: unknown }).__nightShift = { game, city, campaign, renderer };
+}
+
+function showBriefing() {
+  hud.showBriefing(game, pick, { daily, onBuy: buyUpgrade, best });
+}
+
+function buyUpgrade(id: UpgradeId) {
+  if (game.phase !== "briefing") return;
+  if (buy(campaign, id)) {
+    saveCampaign(campaign);
+    // Tonight's car takes the new part at once.
+    before = structuredClone(campaign);
+    game = new Game(city, campaign, dispatchUrl ? new RemoteDispatcher(dispatchUrl) : undefined);
+    (window as unknown as { __nightShift: unknown }).__nightShift = { game, city, campaign, renderer };
+    audio.start();
+    hud.toast("Fitted. It's on your car tonight.");
+  }
+  showBriefing();
+}
+
+/** Play tonight again, from where the campaign stood before it. */
+function retry() {
+  if (daily) {
+    campaign = dailyCampaign();
+  } else {
+    const bail = Math.min(BAIL, before.bank);
+    campaign = structuredClone(before);
+    campaign.bank -= bail;
+    saveCampaign(campaign);
+    if (bail) hud.toast(`Bail paid: $${bail.toLocaleString()}. Same night, one more try.`);
+  }
+  newNight();
+}
+
+async function share() {
+  if (!daily || !game.result) return;
+  const entry = campaign.log[campaign.log.length - 1];
+  const text = shareLine(daily, game.phase, game.result.grade ?? "", entry?.take ?? 0, game.result.time, `${location.origin}${location.pathname}?daily=1`);
+  try {
+    if (navigator.share) await navigator.share({ text });
+    else {
+      await navigator.clipboard.writeText(text);
+      hud.toast("Copied. Paste it anywhere.");
+    }
+  } catch {
+    /* the player closed the share sheet */
+  }
 }
 
 function pick(id: string) {
@@ -84,6 +168,11 @@ function pick(id: string) {
 }
 
 function next() {
+  // From the daily city, the main button goes back to the campaign.
+  if (daily) {
+    location.href = location.pathname;
+    return;
+  }
   if (campaign.night >= NIGHTS) {
     campaign = newCampaign();
   } else {
@@ -107,6 +196,8 @@ document.getElementById("soundbtn")!.addEventListener("click", () => {
   hud.toast(audio.muted ? "Sound off" : "Sound on");
 });
 document.getElementById("end-next")!.addEventListener("click", next);
+document.getElementById("end-retry")!.addEventListener("click", retry);
+document.getElementById("end-share")!.addEventListener("click", () => void share());
 
 newNight();
 
@@ -181,7 +272,20 @@ function frame(now: number) {
   if (game.over && !endShown) {
     endShown = true;
     saveCampaign(campaign);
-    hud.showEnd(game, campaign.night >= NIGHTS);
+    const entry = campaign.log[campaign.log.length - 1];
+    const last = !daily && campaign.night >= NIGHTS;
+    let newBest = false;
+    if (daily) {
+      newBest = recordDaily(best, daily, game.result?.grade ?? "", entry?.take ?? 0, game.result?.time ?? 0);
+    } else if (game.result?.grade) {
+      newBest = recordNight(best, String(campaign.night), game.result.grade, entry?.take ?? 0);
+    }
+    if (last && campaign.bank > best.run) {
+      best.run = campaign.bank;
+      newBest = true;
+    }
+    saveBest();
+    hud.showEnd(game, { last, daily, newBest, best, bail: Math.min(BAIL, before.bank) });
   }
   if (endShown && input.tapped("enter")) next();
 

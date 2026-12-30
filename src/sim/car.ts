@@ -16,6 +16,8 @@ export interface CarSpec {
   radius: number;
   /** Half the distance between the front and rear ends of the capsule's core. */
   half: number;
+  /** Grip on black ice as a share of grip on snow (ice tyres raise it). */
+  iceGrip?: number;
 }
 
 export const PLAYER_CAR: CarSpec = {
@@ -164,11 +166,11 @@ export function stepCar(
   vf = clamp(vf, -spec.reverseSpeed, spec.maxSpeed);
 
   const icy = city.ice?.length ? onIce(city, car.pos) : false;
-  const grip = (input.handbrake ? spec.handbrakeGrip : spec.grip) * SNOW_GRIP * (icy ? ICE_GRIP : 1);
+  const grip = (input.handbrake ? spec.handbrakeGrip : spec.grip) * SNOW_GRIP * (icy ? (spec.iceGrip ?? ICE_GRIP) : 1);
   vl *= Math.exp(-grip * dt);
 
   // Steering: none at a standstill, full at low speed, a little less when fast, and weak on ice.
-  const speedFactor = clamp(Math.abs(vf) / 6, 0, 1) * (1 - 0.35 * clamp(Math.abs(vf) / spec.maxSpeed, 0, 1)) * (icy ? 0.55 : 1);
+  const speedFactor = clamp(Math.abs(vf) / 6, 0, 1) * (1 - 0.35 * clamp(Math.abs(vf) / spec.maxSpeed, 0, 1)) * (icy ? ((spec.iceGrip ?? ICE_GRIP) > ICE_GRIP ? 0.8 : 0.55) : 1);
   const steerBoost = input.handbrake ? 1.5 : 1;
   car.heading += clamp(input.steer, -1, 1) * spec.steerRate * speedFactor * steerBoost * Math.sign(vf || 1) * dt;
   // A crash can set the car spinning; the tyres scrub the spin off, faster with grip.

@@ -2,7 +2,8 @@
  * The AI police dispatcher, server side.
  *
  * The game posts what the police know. This module checks that request,
- * asks Claude for one move, checks the answer, and sends it back. It keeps
+ * asks the model (Gemini when GEMINI_API_KEY is set, otherwise Claude) for
+ * one move, checks the answer, and sends it back. It keeps
  * the model key on the server and caps how often the model is called.
  * Any failure returns an error code, and the game then uses its scripted
  * dispatcher, so a player never waits on the model.
@@ -10,8 +11,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import { MOVE_COST, tacticsForNight, type DispatchMove, type DispatchView } from "../src/sim/dispatcher";
-import { parseDecision } from "../src/sim/remoteDispatcher";
+import { MOVE_COST, tacticsForNight, type DispatchMove, type DispatchView } from "../src/sim/dispatcher.js";
+import { parseDecision } from "../src/sim/remoteDispatcher.js";
 
 export const DEFAULT_MODEL = "claude-opus-5-5";
 const MAX_BODY_BYTES = 16_000;
@@ -256,6 +257,76 @@ export function claudeAsker(client: Anthropic, model: string): AskModel {
   };
 }
 
+/** The move, as plain JSON Schema for Gemini's structured output. */
+const DECISION_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    kind: { type: "string", enum: ["send", "roadblock", "heli", "search", "hold"] },
+    unitId: { type: "integer", description: "Unit to send, for kind send. Leave out for any free unit." },
+    i: { type: "integer", description: "Node column, for send, roadblock and search." },
+    j: { type: "integer", description: "Node row, for send, roadblock and search." },
+    radius: { type: "number", description: "Search radius in metres, for search." },
+    line: { type: "string", description: "One short radio line in the dispatcher's voice." },
+  },
+  required: ["kind", "line"],
+};
+
+export class GeminiError extends Error {
+  constructor(readonly status: number) {
+    super(`gemini ${status}`);
+  }
+}
+
+export const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta/models";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+
+/** Ask Gemini for one move as JSON. The key stays on the server. */
+export function geminiAsker(apiKey: string, model: string, fetchFn: typeof fetch = fetch): AskModel {
+  return async (system, prompt) => {
+    const res = await fetchFn(`${GEMINI_API}/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseFormat: { text: { mimeType: "APPLICATION_JSON", schema: DECISION_JSON_SCHEMA } },
+          // Older field names, for models that read only these.
+          responseMimeType: "application/json",
+          maxOutputTokens: 1024,
+        },
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) throw new GeminiError(res.status);
+    const body = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    const text = body.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    return parseGeminiDecision(text);
+  };
+}
+
+/** Read Gemini's JSON text into a decision, or null when it does not fit. */
+export function parseGeminiDecision(text: string): ModelDecision | null {
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(m[0]);
+  } catch {
+    return null;
+  }
+  const opt = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const out = DecisionSchema.safeParse({
+    kind: raw.kind,
+    unitId: opt(raw.unitId) === null ? null : Math.round(raw.unitId as number),
+    i: opt(raw.i) === null ? null : Math.round(raw.i as number),
+    j: opt(raw.j) === null ? null : Math.round(raw.j as number),
+    radius: opt(raw.radius),
+    line: typeof raw.line === "string" ? raw.line : "",
+  });
+  return out.success ? out.data : null;
+}
+
 export interface HandlerOptions {
   ask: AskModel;
   cap: CallCap;
@@ -300,6 +371,10 @@ export function createDispatchHandler(opts: HandlerOptions): (req: Request) => P
     try {
       decision = await opts.ask(SYSTEM_PROMPT, buildPrompt(req));
     } catch (err) {
+      if (err instanceof GeminiError) {
+        log(`model error ${err.status}`);
+        return json(err.status === 429 ? 429 : 502, { error: err.status === 429 ? "model-rate-limit" : "model" });
+      }
       if (err instanceof Anthropic.RateLimitError) {
         log("model rate limit");
         return json(429, { error: "model-rate-limit" });
@@ -323,9 +398,11 @@ export function createDispatchHandler(opts: HandlerOptions): (req: Request) => P
 
 /** Build the handler from environment settings. */
 export function handlerFromEnv(env: Record<string, string | undefined>): (req: Request) => Promise<Response> {
-  const client = new Anthropic();
+  const ask = env.GEMINI_API_KEY
+    ? geminiAsker(env.GEMINI_API_KEY, env.DISPATCH_MODEL || DEFAULT_GEMINI_MODEL)
+    : claudeAsker(new Anthropic(), env.DISPATCH_MODEL || DEFAULT_MODEL);
   return createDispatchHandler({
-    ask: claudeAsker(client, env.DISPATCH_MODEL || DEFAULT_MODEL),
+    ask,
     cap: new CallCap({
       dailyCalls: Number(env.DISPATCH_DAILY_CALLS) || 2000,
       minGapMs: Number(env.DISPATCH_MIN_GAP_MS) || 2000,

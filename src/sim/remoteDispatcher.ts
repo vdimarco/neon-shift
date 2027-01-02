@@ -1,5 +1,6 @@
-import type { City } from "../city/city";
-import { DispatchDecision, DispatchMove, DispatchView, Dispatcher } from "./dispatcher";
+import { type City, windowOrigin } from "../city/city.js";
+import type { Vec2 } from "../core/math.js";
+import type { DispatchDecision, DispatchMove, DispatchView, Dispatcher } from "./dispatcher.js";
 
 const KINDS = new Set(["send", "roadblock", "heli", "search", "hold"]);
 
@@ -60,11 +61,24 @@ export class RemoteDispatcher implements Dispatcher {
   constructor(private url: string) {}
 
   async decide(view: DispatchView, city: City): Promise<DispatchDecision> {
+    // The server works on a small grid from node 0 to n. The city has no edge, so
+    // send the window as that grid and move the answer back to city positions.
+    const o = windowOrigin(city);
+    const local = (p: Vec2): Vec2 => ({ x: p.x - o.x, z: p.z - o.z });
+    const localView: DispatchView = {
+      ...view,
+      lastSeen: view.lastSeen && local(view.lastSeen),
+      units: view.units.map((u) => ({ ...u, pos: local(u.pos) })),
+      habits: view.habits.map((h) => {
+        const [i, j] = h.split(",").map(Number);
+        return `${i - city.i0},${j - city.j0}`;
+      }),
+    };
     const res = await fetch(this.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        view,
+        view: localView,
         grid: { n: city.n, step: city.blockSize + city.roadWidth, offset: city.roadWidth / 2 },
         streetsNS: city.streetsNS,
         streetsEW: city.streetsEW,
@@ -73,6 +87,11 @@ export class RemoteDispatcher implements Dispatcher {
     if (!res.ok) throw new Error(`dispatch ${res.status}`);
     const parsed = parseDecision(await res.json(), city);
     if (!parsed) throw new Error("bad dispatch reply");
+    const back = (p: Vec2): Vec2 => ({ x: p.x + o.x, z: p.z + o.z });
+    const m = parsed.move;
+    if (m.kind === "send") parsed.move = { ...m, to: back(m.to) };
+    if (m.kind === "search") parsed.move = { ...m, center: back(m.center) };
+    if (m.kind === "roadblock") parsed.move = { ...m, node: { i: m.node.i + city.i0, j: m.node.j + city.j0 } };
     return parsed;
   }
 }

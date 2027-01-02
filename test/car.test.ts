@@ -38,3 +38,36 @@ describe("car handling", () => {
     expect(run(true)).toBeGreaterThan(run(false));
   });
 });
+
+describe("ice and ramps", () => {
+  it("slides further on ice", async () => {
+    const { generateCity } = await import("../src/city/city");
+    const { stepCar, newCar, PLAYER_CAR } = await import("../src/sim/car");
+    const city = generateCity(3);
+    city.works = [];
+    city.ramps = [];
+    const run = (icy: boolean) => {
+      const c = newCar({ x: 10000, z: 10000 }, 0);
+      c.vel = { x: 0, z: 15 };
+      city.ice = icy ? [{ minX: 9000, maxX: 11000, minZ: 9000, maxZ: 11000 }] : [];
+      for (let k = 0; k < 30; k++) stepCar(c, { throttle: 0, steer: 0, handbrake: false }, PLAYER_CAR, 1 / 60, { ...city, buildings: [] }, []);
+      return Math.abs(c.vel.z);
+    };
+    expect(run(true)).toBeGreaterThan(run(false) * 1.5);
+  });
+  it("jumps off a ramp and lands", async () => {
+    const { generateCity } = await import("../src/city/city");
+    const { stepCar, newCar, PLAYER_CAR } = await import("../src/sim/car");
+    const city = { ...generateCity(3), buildings: [], ice: [], works: [] };
+    city.ramps = [{ rect: { minX: 9998, maxX: 10002, minZ: 9998, maxZ: 10002 }, dir: { x: 1, z: 0 } }];
+    const c = newCar({ x: 10000, z: 10000 }, 0);
+    c.vel = { x: 25, z: 0 };
+    let top = 0;
+    for (let k = 0; k < 120; k++) {
+      stepCar(c, { throttle: 1, steer: 0, handbrake: false }, PLAYER_CAR, 1 / 60, city, []);
+      top = Math.max(top, c.y ?? 0);
+    }
+    expect(top).toBeGreaterThan(1.5);
+    expect(c.y ?? 0).toBe(0);
+  });
+});
